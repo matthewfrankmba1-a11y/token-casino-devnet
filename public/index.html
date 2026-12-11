@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token casino (devnet)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Limelight&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a night at the tables, playful but tidy
+   IDEA a green-felt casino table with brass rail, printed layout and chips
+   PICTURE the live game surface itself: reels, dealt cards, roulette layout
+   COLOUR felt #0e5a3a ground, deep #072a1c rail, gold #e8b931 accent, red #c8202f, ivory ink
+   TYPE Limelight display + Outfit text
+   LAYOUT header with balance, tabs, game left + history right; stacks on phones */
+:root{color-scheme:dark;--felt:#0e5a3a;--deep:#072a1c;--rail:#04190f;--gold:#e8b931;--red:#c8202f;--ink:#f6f1e3;--mute:#b9cfc2;--line:rgba(246,241,227,.18)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--felt);background-image:radial-gradient(ellipse at 50% 0,#177449 0,var(--felt) 55%,#0a4a2f 100%);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+.band{padding:clamp(16px,3vw,32px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--rail);border-bottom:3px solid var(--gold)}
+.top .wrap{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center;justify-content:space-between}
+h1,h2{font-family:Limelight,Georgia,serif;font-weight:400;line-height:1.05;letter-spacing:-.01em;margin:0}
+h1{font-size:clamp(32px,5vw,48px);color:var(--gold)}
+h2{font-size:28px;margin-bottom:12px}
+.sub{color:var(--mute);margin:4px 0 0;font-size:15px}
+.bal{text-align:right}
+.bal small{display:block;color:var(--mute);font-size:14px}
+.bal b{font-family:Limelight,Georgia,serif;font-weight:400;font-size:clamp(32px,6vw,52px);color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
+.bal b i{font-style:normal;font-size:.45em;color:var(--gold);margin-left:6px;font-family:Outfit,sans-serif;font-weight:800}
+.bar{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.tabs,.chips{display:flex;flex-wrap:wrap;gap:8px}
+button{font:inherit;color:inherit;cursor:pointer;min-height:44px;border-radius:10px;border:1px solid var(--line);background:rgba(0,0,0,.25);padding:8px 16px}
+button:hover{border-color:var(--gold)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+button:disabled{opacity:.4;cursor:not-allowed}
+.tabs button[aria-selected=true]{background:var(--gold);color:var(--rail);border-color:var(--gold);font-weight:800}
+.chip{width:52px;height:52px;border-radius:50%;padding:0;font-weight:800;font-size:14px;border:4px dashed rgba(255,255,255,.75);background:var(--red)}
+.chip[data-v="5"]{background:#d9d4c4;color:#222}.chip[data-v="10"]{background:#2a62c9}.chip[data-v="100"]{background:#222}.chip[data-v="500"]{background:#7b3fb5}
+.chip[aria-pressed=true]{outline:3px solid var(--gold);outline-offset:3px}
+.go{background:var(--gold);color:var(--rail);border-color:var(--gold);font-weight:800;padding:8px 28px}
+.go:hover{background:#f5cd52}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}
+.panel{background:rgba(4,25,15,.55);border:1px solid var(--line);border-radius:18px;padding:clamp(16px,3vw,28px)}
+.game[hidden]{display:none}
+.msg{min-height:1.6em;font-size:20px;font-weight:600;color:var(--gold);margin:14px 0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.reels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:var(--rail);padding:14px;border-radius:16px;border:3px solid var(--gold);max-width:520px}
+.reel{aspect-ratio:1;background:linear-gradient(#fffdf6,#e6dfc9);border-radius:10px;display:grid;place-items:center;box-shadow:inset 0 6px 10px rgba(0,0,0,.25)}
+.reel svg{width:78%;height:78%}
+.reel.spin svg{filter:blur(1.5px)}
+.wallet{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;margin-top:8px}
+.addr{font-size:14px;color:var(--mute)}
+.tx{font-size:14px;color:var(--mute);margin:0}
+.tx a{color:var(--gold)}
+.devnet{background:var(--gold);color:var(--rail);font-weight:800;font-size:13px;border-radius:6px;padding:2px 8px;margin-left:8px;vertical-align:middle}
+.pay{list-style:none;padding:0;margin:16px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:6px 16px;color:var(--mute);font-size:15px}
+.pay li{display:flex;align-items:center;gap:8px}.pay svg{width:26px;height:26px;flex:none}
+.pay b{color:var(--ink);margin-left:auto;white-space:nowrap}
+.hand{margin-bottom:18px}
+.hand h3{margin:0 0 8px;font-size:16px;font-weight:600;color:var(--mute)}
+.hand h3 b{color:var(--ink);margin-left:6px}
+.cards{display:flex;flex-wrap:wrap;gap:10px;min-height:120px}
+.card{width:82px;height:116px;border-radius:9px;background:#fffdf6;color:#151515;padding:6px 8px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 4px 0 rgba(0,0,0,.3);font-weight:800}
+.card b{font-size:22px;line-height:1}.card span{font-size:36px;align-self:flex-end;line-height:1}
+.card.r{color:var(--red)}
+.card.back{background:repeating-linear-gradient(45deg,var(--red) 0 6px,#8f1621 6px 12px);border:5px solid #fffdf6}
+.wheel{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:16px}
+.ball{width:96px;height:96px;border-radius:50%;display:grid;place-items:center;font:44px Limelight,serif;border:5px solid var(--gold);background:#111}
+.hist{display:flex;flex-wrap:wrap;gap:6px}
+.hist span,.ball{color:#fff}
+.hist span{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:14px}
+.c-r{background:var(--red)!important}.c-b{background:#111!important}.c-g{background:#138a4f!important}
+.scroll{overflow-x:auto;padding-bottom:6px}
+.layout{display:grid;grid-template-columns:44px repeat(12,minmax(34px,1fr));gap:3px;min-width:500px}
+.layout button{min-height:44px;padding:0;border-radius:6px;border:1px solid rgba(255,255,255,.35);font-weight:800;position:relative;font-size:15px}
+.layout .z{grid-row:span 3}
+.layout em{position:absolute;top:-8px;right:-6px;background:var(--gold);color:var(--rail);font-style:normal;font-size:12px;border-radius:10px;padding:0 5px;z-index:1;line-height:18px}
+.log{list-style:none;margin:0;padding:0;font-size:15px}
+.log li{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}
+.log span{color:var(--mute)}
+.log b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.up{color:#7be3a6}.dn{color:#ff9a9a}
+.lower{background:var(--deep);border-top:3px solid var(--gold)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+label{display:block;font-size:15px;color:var(--mute);margin:10px 0 4px}
+input{font:16px Outfit,sans-serif;width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--rail);color:var(--ink)}
+.three{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px}
+ol{padding-left:22px;margin:0}ol li{margin-bottom:8px}
+.note{font-size:14px;color:var(--mute)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--rail);border:1px solid var(--gold);padding:10px 18px;border-radius:12px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+@media(max-width:900px){.grid,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.bal{text-align:left}.three{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.three div:first-child{grid-column:1/-1}.card{width:66px;height:94px}.card span{font-size:28px}}
+@media(prefers-reduced-motion:reduce){.toast{transition:none}}
+</style>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+  <div><h1>Token casino <span class="devnet">Devnet</span></h1><p class="sub">Betting <b id="tname">…</b> on Solana devnet. Devnet tokens have no value and can't be bought or sold.</p></div>
+  <div class="bal"><small>Your balance</small><b><span id="bal">–</span><i class="sym"></i></b>
+    <div class="wallet"><span class="addr" id="addr"></span><button id="connect" class="go">Connect wallet</button><button id="faucet" hidden>Get free tokens</button></div></div>
+</div></header>
+
+<main class="band"><div class="wrap">
+  <div class="bar">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-g="slots">Slots</button>
+      <button role="tab" data-g="blackjack">Blackjack</button>
+      <button role="tab" data-g="roulette">Roulette</button>
+    </div>
+    <div class="row"><span class="note">Bet size</span><div class="chips" id="chips"></div></div>
+  </div>
+  <div class="grid">
+    <div class="panel">
+      <section class="game" id="g-slots">
+        <div class="reels" id="reels"><div class="reel"></div><div class="reel"></div><div class="reel"></div></div>
+        <p class="msg" id="s-msg" aria-live="polite">Connect a wallet to play.</p>
+        <div class="row"><button class="go play" id="s-spin">Spin</button><span class="note" id="rtp"></span></div>
+        <ul class="pay" id="pay"></ul>
+      </section>
+      <section class="game" id="g-blackjack" hidden>
+        <div class="hand"><h3>Dealer <b id="d-val"></b></h3><div class="cards" id="d-cards"></div></div>
+        <div class="hand"><h3>You <b id="p-val"></b></h3><div class="cards" id="p-cards"></div></div>
+        <p class="msg" id="b-msg" aria-live="polite">Place your bet and deal.</p>
+        <div class="row"><button class="go play" id="b-deal">Deal</button><button id="b-hit" disabled>Hit</button><button id="b-stand" disabled>Stand</button></div>
+        <p class="note">Six-deck shoe, reshuffled every hand. Dealer stands on all 17s. Blackjack pays 3 to 2.</p>
+      </section>
+      <section class="game" id="g-roulette" hidden>
+        <div class="wheel"><div class="ball c-g" id="ball">0</div><div><p class="msg" id="r-msg" aria-live="polite">Tap the layout to place chips.</p><div class="hist" id="r-hist"></div></div></div>
+        <div class="scroll"><div class="layout" id="layout"></div></div>
+        <div class="row" style="margin-top:14px"><button class="go play" id="r-spin">Spin</button><button id="r-clear">Clear bets</button><span class="note" id="r-total"></span></div>
+        <p class="note">European single-zero wheel. Straight up pays 35 to 1, dozens 2 to 1, outside bets 1 to 1.</p>
+      </section>
+      <p class="tx" id="tx"></p>
+    </div>
+    <aside class="panel">
+      <h2>History</h2>
+      <ul class="log" id="log"><li><span>No bets yet.</span></li></ul>
+      <p class="note">Every bet is a real devnet transaction that your wallet signs. The house pays the network fees, so you don't need devnet SOL.</p>
+    </aside>
+  </div>
+</div></main>
+<div class="toast" id="toast" role="status"></div>
+<script src="/vendor/web3.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
