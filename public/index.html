@@ -25,7 +25,8 @@ h1,h2{font-family:Limelight,Georgia,serif;font-weight:400;line-height:1.05;lette
 h1{font-size:clamp(32px,5vw,48px);color:var(--gold)}
 h2{font-size:28px;margin-bottom:12px}
 .sub{color:var(--mute);margin:4px 0 0;font-size:15px}
-.bal{text-align:right}
+.top .wrap>div:first-child{flex:1 1 380px}
+.bal{text-align:right;margin-left:auto}
 .bal small{display:block;color:var(--mute);font-size:14px}
 .bal b{font-family:Limelight,Georgia,serif;font-weight:400;font-size:clamp(32px,6vw,52px);color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bal b i{font-style:normal;font-size:.45em;color:var(--gold);margin-left:6px;font-family:Outfit,sans-serif;font-weight:800}
@@ -92,7 +93,7 @@ ol{padding-left:22px;margin:0}ol li{margin-bottom:8px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--rail);border:1px solid var(--gold);padding:10px 18px;border-radius:12px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 @media(max-width:900px){.grid,.two{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.bal{text-align:left}.three{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.three div:first-child{grid-column:1/-1}.card{width:66px;height:94px}.card span{font-size:28px}}
+@media(max-width:600px){.bal{text-align:left;margin-left:0}.wallet{justify-content:flex-start}.three{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.three div:first-child{grid-column:1/-1}.card{width:66px;height:94px}.card span{font-size:28px}}
 @media(prefers-reduced-motion:reduce){.toast{transition:none}}
 </style>
 </head>

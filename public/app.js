@@ -6,7 +6,7 @@
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n) => Number(n).toLocaleString();
-  let cfg, provider, me = null, chip = 25, busy = false;
+  let cfg, provider, me = null, chip = 25, busy = false, handId = null;
 
   /* ---------- helpers ---------- */
   let tt;
@@ -31,7 +31,11 @@
     ul.insertAdjacentHTML('afterbegin', `<li><span>${esc(game)} · ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}</span><b class="${net > 0 ? 'up' : net < 0 ? 'dn' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</b></li>`);
     while (ul.children.length > 40) ul.lastChild.remove();
   }
-  function setBusy(b) { busy = b; $$('.play').forEach((x) => (x.disabled = b || !me)); }
+  function setBusy(b) {
+    busy = b;
+    // Deal stays locked while a blackjack hand is in progress.
+    $$('.play').forEach((x) => (x.disabled = b || !me || (x.id === 'b-deal' && handId !== null)));
+  }
   const b64ToBytes = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
   const bytesToB64 = (u) => { let s = ''; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
 
@@ -113,7 +117,6 @@
   }, $('#s-msg')));
 
   /* ---------- blackjack ---------- */
-  let handId = null;
   const cardH = (c) => (c ? `<div class="card ${'♥♦'.includes(c.s) ? 'r' : ''}"><b>${esc(c.r)}</b><span>${esc(c.s)}</span></div>` : '<div class="card back" aria-label="Face-down card"></div>');
   function paintHand(h) {
     $('#p-cards').innerHTML = h.player.map(cardH).join(''); $('#d-cards').innerHTML = h.dealer.map(cardH).join('');
@@ -121,12 +124,12 @@
     $('#b-msg').textContent = h.done ? h.msg + (h.payout > h.bet ? ` +${fmt(h.payout - h.bet)} ${cfg.symbol}` : '') : h.msg;
     $('#b-hit').disabled = $('#b-stand').disabled = h.done; $('#b-deal').disabled = !h.done;
     if (h.done) { handId = null; setBalance(h.balance); log('Blackjack', h.payout - h.bet); }
+    $('#b-deal').disabled = !h.done || busy;
   }
   $('#b-deal').addEventListener('click', () => guard(async () => {
     const h = await placeBet({ game: 'blackjack', amount: chip }, $('#b-msg'));
     if (!h) return;
-    handId = h.id; showTx('Blackjack:', [h.betSignature, h.payoutSignature]); paintHand(h);
-    $('#b-deal').disabled = !h.done;
+    handId = h.done ? null : h.id; showTx('Blackjack:', [h.betSignature, h.payoutSignature]); paintHand(h);
   }, $('#b-msg')));
   for (const action of ['hit', 'stand']) {
     $('#b-' + action).addEventListener('click', async () => {
