@@ -125,7 +125,7 @@
     lemon: '<ellipse cx="30" cy="32" rx="21" ry="15" fill="#f3d23b" stroke="#c9a514" stroke-width="2"/><path d="M9 32l-4 0M51 32l4 0" stroke="#c9a514" stroke-width="4"/><ellipse cx="23" cy="26" rx="8" ry="3" fill="#fff" opacity=".55"/>',
     bell: '<path d="M30 9c-11 0-15 10-15 22l-6 9h42l-6-9c0-12-4-22-15-22z" fill="#e8b931" stroke="#a87d12" stroke-width="2"/><path d="M22 18c-3 4-4 9-4 14" stroke="#fff" stroke-width="3" opacity=".5" fill="none"/><circle cx="30" cy="46" r="5" fill="#a87d12"/>',
     bar: '<rect x="5" y="17" width="50" height="26" rx="4" fill="#151515"/><rect x="5" y="17" width="50" height="5" fill="#444"/><text x="30" y="37" text-anchor="middle" font-size="17" font-weight="800" fill="#f6f1e3" font-family="Outfit,sans-serif">BAR</text>',
-    seven: '<text x="30" y="50" text-anchor="middle" font-size="52" font-family="Limelight,serif" fill="#c8202f" stroke="#7a0f18" stroke-width="1.5">7</text>',
+    seven: '<text x="30" y="50" text-anchor="middle" font-size="52" font-family="Georgia,serif" font-weight="700" fill="#c8202f" stroke="#7a0f18" stroke-width="1.5">7</text>',
   };
   const svg = (k) => `<svg viewBox="0 0 60 60" aria-label="${k}" role="img">${ART[k]}</svg>`;
   const reels = $$('.reel');
@@ -205,7 +205,7 @@
   (async () => {
     try { cfg = await api('/api/config'); }
     catch (e) { $('#s-msg').textContent = 'Server not ready: ' + e.message; return; }
-    $('#tname').textContent = `${cfg.name} (${cfg.symbol})`;
+    $('#mint-link').href = `https://explorer.solana.com/address/${encodeURIComponent(cfg.mint)}?cluster=devnet`;
     $$('.sym').forEach((e) => (e.textContent = cfg.symbol));
     const S = cfg.slots, T = S.reduce((a, s) => a + s.w, 0), ch = S[0].w / T;
     $('#rtp').textContent = 'Return to player ' + ((S.reduce((a, s) => a + (s.w / T) ** 3 * s.p, 0) + 3 * ch * ch * (1 - ch)) * 100).toFixed(1) + '%';
