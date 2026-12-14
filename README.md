@@ -64,6 +64,26 @@ Then connect, press **Get free tokens**, and play.
 | `PORT`          | `3000`                         | Web server port                           |
 | `FAUCET_AMOUNT` | `1000`                         | Tokens per faucet claim                   |
 | `MAX_BET`       | `500`                          | Largest stake per bet or roulette spin    |
+| `FAUCET_PER_IP` | `3`                            | Faucet claims per IP address per 24 hours |
+| `DATA_DIR`      | `./data`                       | Where token.json and faucet claims live   |
+| `TOKEN_MINT`    | (unset)                        | Mint address; when set, the name, ticker and decimals are read from the chain instead of `data/token.json` |
+| `HOUSE_SECRET_KEY` | (unset)                     | Contents of `house.json`; when set, used instead of `.keys/house.json` |
+
+## Deploy to Render with your own domain
+
+1. In the Render dashboard choose **New → Blueprint** and pick this repo. It reads `render.yaml`.
+2. When asked, set the two secrets:
+   - `TOKEN_MINT`: the `mint` value from `data/token.json`
+   - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json`, including the square brackets
+3. Deploy, then open the `onrender.com` address Render gives you and check that the casino loads.
+4. In the service's **Settings → Custom Domains**, add your domain, for example `casino.example.com`.
+5. At your domain registrar, add the DNS record Render shows you:
+   - a subdomain gets a `CNAME` pointing to `your-service.onrender.com`
+   - a bare domain such as `example.com` gets an `A` record pointing to Render's IP address (Render shows it on the same screen)
+6. Wait for Render to show the domain as verified. It issues the HTTPS certificate automatically, usually within minutes, but DNS can take up to a day.
+
+The house wallet pays the fees for every bet and faucet claim, so check its devnet SOL
+balance now and then and top it up at https://faucet.solana.com.
 
 ## How a bet works
 

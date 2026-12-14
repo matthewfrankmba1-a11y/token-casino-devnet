@@ -17,18 +17,22 @@ import * as G from './lib/games.js';
 const PORT = Number(process.env.PORT || 3000);
 const FAUCET_AMOUNT = Number(process.env.FAUCET_AMOUNT || 1000);
 const FAUCET_COOLDOWN_MS = 24 * 3600 * 1000;
+const FAUCET_PER_IP = Number(process.env.FAUCET_PER_IP || 3);
 const MIN_BET = 1, MAX_BET = Number(process.env.MAX_BET || 500);
 
 const c = await connect();
 const house = loadHouse();
-const token = loadToken();
+const token = await loadToken();
 const FAUCET_FILE = path.join(DATA_DIR, 'faucet.json');
 const faucetLog = fs.existsSync(FAUCET_FILE) ? JSON.parse(fs.readFileSync(FAUCET_FILE, 'utf8')) : {};
 const pending = new Map(); // bet id -> prepared transaction awaiting the player's signature
 const hands = new Map();   // bet id -> live blackjack hand
 
 const app = express();
+// Behind a host's proxy (Render, Fly, etc.) the client IP comes from X-Forwarded-For.
+if (process.env.TRUST_PROXY !== 'false') app.set('trust proxy', 1);
 app.use(express.json({ limit: '16kb' }));
+app.get('/healthz', (_q, r) => r.send('ok'));
 app.use(express.static(path.join(ROOT, 'public')));
 app.get('/vendor/web3.js', (_q, r) => r.sendFile(path.join(ROOT, 'node_modules/@solana/web3.js/lib/index.iife.min.js')));
 
@@ -61,15 +65,21 @@ app.get('/api/balance/:wallet', wrap(async (req, res) => {
 
 app.post('/api/faucet', wrap(async (req, res) => {
   const w = wallet(req.body.wallet), key = w.toBase58();
-  const last = faucetLog[key] || 0, wait = last + FAUCET_COOLDOWN_MS - Date.now();
+  // New wallets are free to make, so also limit by IP. Each claim costs the house
+  // devnet SOL (the player's token account rent), which is what this protects.
+  const ipKey = 'ip:' + req.ip, now = Date.now();
+  const recent = (faucetLog[ipKey] || []).filter((t) => t > now - FAUCET_COOLDOWN_MS);
+  const last = faucetLog[key] || 0, wait = last + FAUCET_COOLDOWN_MS - now;
   if (wait > 0) throw new UserError(`Faucet already used. Try again in ${Math.ceil(wait / 3600000)} h.`);
-  faucetLog[key] = Date.now(); // claim before sending so double-clicks can't double-pay
+  if (recent.length >= FAUCET_PER_IP) throw new UserError('Too many faucet claims from your network today. Try again tomorrow.');
+  faucetLog[key] = now; // claim before sending so double-clicks can't double-pay
+  faucetLog[ipKey] = [...recent, now];
   try {
     const sig = await payFromHouse(w, FAUCET_AMOUNT, token, house);
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(FAUCET_FILE, JSON.stringify(faucetLog));
     res.json({ amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(w, token) });
-  } catch (e) { delete faucetLog[key]; throw e; }
+  } catch (e) { delete faucetLog[key]; faucetLog[ipKey] = recent; throw e; }
 }));
 
 app.post('/api/bet/prepare', wrap(async (req, res) => {

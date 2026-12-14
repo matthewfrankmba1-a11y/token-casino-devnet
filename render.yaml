@@ -1,0 +1,27 @@
+# Render blueprint: New > Blueprint in the Render dashboard, then pick this repo.
+services:
+  - type: web
+    name: token-casino-devnet
+    runtime: node
+    plan: starter            # needed for the disk below; "free" works too but forgets faucet claims on each deploy and sleeps when idle
+    region: oregon
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: TOKEN_MINT          # your token's mint address (from token.json)
+        sync: false
+      - key: HOUSE_SECRET_KEY    # paste the whole contents of house.json
+        sync: false
+      - key: FAUCET_AMOUNT
+        value: "1000"
+      - key: MAX_BET
+        value: "500"
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 1
