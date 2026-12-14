@@ -9,7 +9,8 @@
     "create-token": "node scripts/create-token.js",
     "start": "node server.js",
     "harden": "node scripts/harden.js",
-    "refill-hot": "node scripts/refill-hot.js"
+    "refill-hot": "node scripts/refill-hot.js",
+    "update-metadata": "node scripts/update-metadata.js"
   },
   "keywords": [],
   "author": "",

@@ -1,4 +1,6 @@
-# Token casino (Solana devnet)
+# EZBet (Solana devnet)
+
+Live at https://ezbet.fun once deployed. The house token is **Bitties (BITTIES)**.
 
 A small casino (slots, blackjack, European roulette) whose currency is your own
 SPL token on **Solana devnet**. Devnet is Solana's public test network: its
@@ -43,7 +45,7 @@ npm run setup
 Create your token. Pick your own name, ticker and bankroll:
 
 ```bash
-npm run create-token -- --name "Lucky Gold" --symbol LKG --supply 10000000
+npm run create-token -- --name "Bitties" --symbol BITTIES --uri https://ezbet.fun/token-metadata.json --supply 10000000
 ```
 
 Split the house into a hot wallet for the server and a cold wallet you keep offline
@@ -91,10 +93,10 @@ Then connect, press **Get free tokens**, and play.
    - `TOKEN_MINT`: the `mint` value from `data/token.json`
    - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json` (the hot key), including the square brackets. Never `cold.json`.
 3. Deploy, then open the `onrender.com` address Render gives you and check that the casino loads.
-4. In the service's **Settings → Custom Domains**, add your domain, for example `casino.example.com`.
-5. At your domain registrar, add the DNS record Render shows you:
-   - a subdomain gets a `CNAME` pointing to `your-service.onrender.com`
-   - a bare domain such as `example.com` gets an `A` record pointing to Render's IP address (Render shows it on the same screen)
+4. In the service's **Settings → Custom Domains**, add `ezbet.fun` and `www.ezbet.fun`.
+5. At your domain registrar, add the DNS records Render shows you:
+   - `A` record for `@` (that is, `ezbet.fun`) pointing to Render's IP address, shown on the same screen
+   - `CNAME` record for `www` pointing to `your-service.onrender.com`
 6. Wait for Render to show the domain as verified. It issues the HTTPS certificate automatically, usually within minutes, but DNS can take up to a day.
 
 The hot wallet pays the fees for every bet and faucet claim. When it runs low, the
@@ -115,6 +117,19 @@ cold wallet on your own computer with `npm run refill-hot`.
 Blackjack hands are kept on the server between hit and stand. The dealer's hole
 card is never sent to the browser before the hand ends.
 
+## Changing the token's name or logo
+
+The token's name, ticker and metadata link live on-chain and are changed with the cold
+wallet:
+
+```bash
+npm run update-metadata -- --name "Bitties" --symbol BITTIES --uri https://ezbet.fun/token-metadata.json
+```
+
+The link points at `public/token-metadata.json`, which names the logo
+(`public/token-logo.png`). Wallets such as Phantom read it to show the token's logo and
+description, so it only works once the site is live at that address.
+
 ## Layout
 
 ```
@@ -122,6 +137,9 @@ lib/solana.js           devnet connection and guard, wallet and token helpers
 lib/games.js            game rules and RNG (server side)
 scripts/setup-house.js  creates and checks the house wallet
 scripts/create-token.js creates the Token-2022 mint with metadata and mints the bankroll
+scripts/harden.js       moves authorities and excess funds to the cold wallet
+scripts/refill-hot.js   tops the hot wallet up from cold
+scripts/update-metadata.js  renames the token or changes its metadata link
 server.js               Express API and static files
 public/                 the casino page and browser code
 test/                   game-rule tests (npm test)

@@ -1,6 +1,6 @@
 // Creates the casino token on devnet as a Token-2022 mint with on-chain name and
 // ticker, then mints the house bankroll.
-//   npm run create-token -- --name "Lucky Gold" --symbol LKG --supply 10000000
+//   npm run create-token -- --name "Bitties" --symbol BITTIES --supply 10000000
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Keypair, SystemProgram, Transaction } from '@solana/web3.js';
@@ -14,8 +14,8 @@ import { connect, loadHouse, ata, toUnits, sendSigned, TOKEN_PROGRAM, TOKEN_FILE
 
 const { values: o } = parseArgs({
   options: {
-    name: { type: 'string', default: 'Lucky Gold' },
-    symbol: { type: 'string', default: 'LKG' },
+    name: { type: 'string', default: 'Bitties' },
+    symbol: { type: 'string', default: 'BITTIES' },
     uri: { type: 'string', default: '' },
     decimals: { type: 'string', default: '0' },
     supply: { type: 'string', default: '10000000' },

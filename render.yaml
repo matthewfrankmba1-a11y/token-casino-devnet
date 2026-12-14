@@ -1,7 +1,7 @@
 # Render blueprint: New > Blueprint in the Render dashboard, then pick this repo.
 services:
   - type: web
-    name: token-casino-devnet
+    name: ezbet
     runtime: node
     plan: starter            # needed for the disk below; "free" works too but forgets faucet claims and daily limits on each deploy and sleeps when idle
     region: oregon

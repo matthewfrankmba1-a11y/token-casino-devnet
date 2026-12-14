@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="g" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#f5cd52"/><stop offset="1" stop-color="#c9961a"/></radialGradient>
+  </defs>
+  <circle cx="256" cy="256" r="250" fill="#0e5a3a"/>
+  <g fill="#f6f1e3">
+    <path id="notch" d="M238 8h36v62h-36z"/>
+    <use href="#notch" transform="rotate(45 256 256)"/><use href="#notch" transform="rotate(90 256 256)"/><use href="#notch" transform="rotate(135 256 256)"/>
+    <use href="#notch" transform="rotate(180 256 256)"/><use href="#notch" transform="rotate(225 256 256)"/><use href="#notch" transform="rotate(270 256 256)"/><use href="#notch" transform="rotate(315 256 256)"/>
+  </g>
+  <circle cx="256" cy="256" r="176" fill="url(#g)" stroke="#072a1c" stroke-width="10"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#072a1c" stroke-width="4" stroke-dasharray="14 12"/>
+  <text x="256" y="322" text-anchor="middle" font-family="Georgia, serif" font-weight="700" font-size="190" fill="#072a1c">B</text>
+</svg>
