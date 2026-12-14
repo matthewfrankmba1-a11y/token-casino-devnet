@@ -74,10 +74,37 @@
   }
   async function refresh() { if (me) setBalance((await api('/api/balance/' + me)).balance); }
   $('#connect').addEventListener('click', connectWallet);
+  /** Shows a Cloudflare Turnstile check when the server asks for one; resolves with its token. */
+  let turnstileLoaded;
+  function humanCheck() {
+    if (!cfg.turnstileSiteKey) return Promise.resolve(undefined);
+    turnstileLoaded ||= new Promise((ok, no) => {
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.onload = ok; s.onerror = () => no(new Error('Could not load the human check.'));
+      document.head.append(s);
+    });
+    return turnstileLoaded.then(() => new Promise((ok, no) => {
+      const box = $('#captcha'); box.hidden = false; box.innerHTML = '';
+      turnstile.render(box, {
+        sitekey: cfg.turnstileSiteKey,
+        callback: (t) => { box.hidden = true; ok(t); },
+        'error-callback': () => { box.hidden = true; no(new Error('The human check failed. Please try again.')); },
+      });
+    }));
+  }
   $('#faucet').addEventListener('click', async () => {
     $('#faucet').disabled = true;
-    try { const r = await api('/api/faucet', { wallet: me }); setBalance(r.balance); log('Faucet', r.amount); toast(`${fmt(r.amount)} ${cfg.symbol} sent to your wallet`); showTx('Faucet:', [r.signature]); }
-    catch (e) { toast(e.message); }
+    try {
+      const turnstileToken = await humanCheck();
+      let r = await api('/api/faucet/prepare', { wallet: me, turnstileToken });
+      if (!r.done) {
+        toast('Approve the claim in your wallet');
+        const signed = await provider.signTransaction(solanaWeb3.Transaction.from(b64ToBytes(r.tx)));
+        r = await api('/api/faucet/submit', { id: r.id, tx: bytesToB64(signed.serialize({ requireAllSignatures: false })) });
+      }
+      setBalance(r.balance); log('Faucet', r.amount); toast(`${fmt(r.amount)} ${cfg.symbol} sent to your wallet`); showTx('Faucet:', [r.signature]);
+    } catch (e) { toast(/reject|cancel|denied/i.test(e.message) ? 'Claim cancelled in your wallet.' : e.message); }
     finally { $('#faucet').disabled = false; }
   });
 

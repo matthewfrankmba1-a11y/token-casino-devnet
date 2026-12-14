@@ -7,7 +7,9 @@
     "test": "node --test",
     "setup": "node scripts/setup-house.js",
     "create-token": "node scripts/create-token.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "harden": "node scripts/harden.js",
+    "refill-hot": "node scripts/refill-hot.js"
   },
   "keywords": [],
   "author": "",

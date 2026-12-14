@@ -3,7 +3,7 @@ services:
   - type: web
     name: token-casino-devnet
     runtime: node
-    plan: starter            # needed for the disk below; "free" works too but forgets faucet claims on each deploy and sleeps when idle
+    plan: starter            # needed for the disk below; "free" works too but forgets faucet claims and daily limits on each deploy and sleeps when idle
     region: oregon
     buildCommand: npm ci
     startCommand: npm start
@@ -15,12 +15,28 @@ services:
         value: /var/data
       - key: TOKEN_MINT          # your token's mint address (from token.json)
         sync: false
-      - key: HOUSE_SECRET_KEY    # paste the whole contents of house.json
+      - key: HOUSE_SECRET_KEY    # the HOT key: paste house.json. Never cold.json.
         sync: false
+      - key: TRUST_PROXY         # Render's proxy sets X-Forwarded-For; trust exactly one hop
+        value: "1"
       - key: FAUCET_AMOUNT
         value: "1000"
       - key: MAX_BET
         value: "500"
+      - key: FAUCET_DAILY_MAX
+        value: "200"
+      - key: BETS_DAILY_MAX
+        value: "20000"
+      - key: DAILY_LOSS_LIMIT
+        value: "100000"
+      - key: MIN_HOUSE_SOL
+        value: "0.5"
+      - key: ALERT_WEBHOOK_URL   # optional: a Discord webhook for limit and low-balance alerts
+        sync: false
+      - key: TURNSTILE_SITE_KEY  # optional: Cloudflare Turnstile human check on the faucet
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
     disk:
       name: data
       mountPath: /var/data

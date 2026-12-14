@@ -1,173 +1,341 @@
 // Casino server: serves the page, hands out play tokens, and settles bets on devnet.
 //
-// Bet flow (the player never needs devnet SOL; the house pays every fee):
-//   1. POST /api/bet/prepare  server builds a token transfer player -> house, fee payer = house
-//   2. the player's wallet signs it in the browser
-//   3. POST /api/bet/submit   server checks it is the exact transaction it built, co-signs,
-//                             sends it, waits for confirmation, plays the game, pays any win
+// Every transaction that costs the house anything is built here, signed by the player's
+// wallet, then checked byte-for-byte and co-signed by the house:
+//   POST /api/faucet/prepare -> wallet signs -> POST /api/faucet/submit
+//   POST /api/bet/prepare    -> wallet signs -> POST /api/bet/submit
+//
+// What bounds the hot wallet's losses (see SECURITY.md for the numbers):
+//   - SOL floor: anything that costs SOL pauses before the balance reaches MIN_HOUSE_SOL
+//   - daily caps on faucet claims, bets and net token payouts, saved across restarts
+//   - in-flight bets reserve their worst-case payout, so concurrent bets can't overcommit
+//   - per-IP and per-wallet rate limits; optional Cloudflare Turnstile on the faucet
+//   - faucet accounts make the house their close authority, so rent can't be pulled out
+//   - payouts never create accounts, so the house never pays rent twice
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
-import { PublicKey, Transaction } from '@solana/web3.js';
-import { createTransferCheckedInstruction } from '@solana/spl-token';
+import { PublicKey, Transaction, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import {
+  createTransferCheckedInstruction, createAssociatedTokenAccountIdempotentInstruction,
+  createSetAuthorityInstruction, AuthorityType,
+} from '@solana/spl-token';
 import { connect, loadHouse, loadToken, ata, toUnits, tokenBalance, payFromHouse, ROOT, DATA_DIR, TOKEN_PROGRAM } from './lib/solana.js';
+import { RateLimiter, DailyLedger, SolFloor } from './lib/guard.js';
 import * as G from './lib/games.js';
 
-const PORT = Number(process.env.PORT || 3000);
-const FAUCET_AMOUNT = Number(process.env.FAUCET_AMOUNT || 1000);
-const FAUCET_COOLDOWN_MS = 24 * 3600 * 1000;
-const FAUCET_PER_IP = Number(process.env.FAUCET_PER_IP || 3);
-const MIN_BET = 1, MAX_BET = Number(process.env.MAX_BET || 500);
+const env = (k, d) => (process.env[k] === undefined || process.env[k] === '' ? d : Number(process.env[k]));
+const PORT = env('PORT', 3000);
+const FAUCET_AMOUNT = env('FAUCET_AMOUNT', 1000);
+const FAUCET_PER_IP = env('FAUCET_PER_IP', 3);
+const FAUCET_DAILY_MAX = env('FAUCET_DAILY_MAX', 200);
+const MIN_BET = 1, MAX_BET = env('MAX_BET', 500);
+const BETS_DAILY_MAX = env('BETS_DAILY_MAX', 20000);
+const DAILY_LOSS_LIMIT = env('DAILY_LOSS_LIMIT', 100000);
+const MIN_HOUSE_SOL = env('MIN_HOUSE_SOL', 0.5);
+const BETS_PER_MIN = env('BETS_PER_MIN', 20);
+const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET_KEY || '';
+const TURNSTILE_SITE_KEY = process.env.TURNSTILE_SITE_KEY || '';
+const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
+const DAY = 24 * 3600 * 1000;
+
+// Worst-case SOL each action costs the house: 5,000 lamports per signature, plus the
+// rent for a new Token-2022 token account (rent stays locked in the account, not lost,
+// because the house holds its close authority).
+const FEE_PER_SIG = 5_000;
+const TOKEN_ACCOUNT_RENT = 2_100_000;
+const FAUCET_COST = 2 * FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
+const BET_COST = 2 * FEE_PER_SIG + FEE_PER_SIG; // bet (2 signatures) + payout (1)
 
 const c = await connect();
 const house = loadHouse();
 const token = await loadToken();
-const FAUCET_FILE = path.join(DATA_DIR, 'faucet.json');
-const faucetLog = fs.existsSync(FAUCET_FILE) ? JSON.parse(fs.readFileSync(FAUCET_FILE, 'utf8')) : {};
-const pending = new Map(); // bet id -> prepared transaction awaiting the player's signature
-const hands = new Map();   // bet id -> live blackjack hand
+const houseAta = ata(house.publicKey, token.mintKey);
 
+const FAUCET_FILE = path.join(DATA_DIR, 'faucet.json');
+const faucetLog = (() => { try { return JSON.parse(fs.readFileSync(FAUCET_FILE, 'utf8')); } catch { return {}; } })();
+const saveFaucetLog = () => {
+  const cut = Date.now() - DAY;
+  for (const [k, t] of Object.entries(faucetLog)) if (t < cut) delete faucetLog[k];
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(FAUCET_FILE + '.tmp', JSON.stringify(faucetLog));
+  fs.renameSync(FAUCET_FILE + '.tmp', FAUCET_FILE);
+};
+const ledger = new DailyLedger(path.join(DATA_DIR, 'ledger.json'), { faucetClaims: FAUCET_DAILY_MAX, bets: BETS_DAILY_MAX, houseLoss: DAILY_LOSS_LIMIT });
+const solFloor = new SolFloor(() => c.getBalance(house.publicKey, 'confirmed'), MIN_HOUSE_SOL * LAMPORTS_PER_SOL);
+
+const apiLimit = new RateLimiter(120, 60_000);         // any API call, per IP
+const betLimitIp = new RateLimiter(BETS_PER_MIN, 60_000);
+const betLimitWallet = new RateLimiter(BETS_PER_MIN, 60_000);
+const faucetLimitIp = new RateLimiter(FAUCET_PER_IP, DAY);
+const pending = new Map(); // id -> transaction awaiting the player's signature
+const hands = new Map();   // id -> live blackjack hand
+const MAX_PENDING = 2000;
+
+/* ---------- alerts ---------- */
+const alerted = new Map();
+function alert(reason) {
+  console.warn('[alert]', reason);
+  if (!ALERT_WEBHOOK_URL || Date.now() - (alerted.get(reason) || 0) < 3600_000) return;
+  alerted.set(reason, Date.now());
+  fetch(ALERT_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `Casino (${token.symbol}): ${reason}` }) }).catch(() => {});
+}
+
+/* ---------- app ---------- */
 const app = express();
-// Behind a host's proxy (Render, Fly, etc.) the client IP comes from X-Forwarded-For.
-if (process.env.TRUST_PROXY !== 'false') app.set('trust proxy', 1);
-app.use(express.json({ limit: '16kb' }));
+app.disable('x-powered-by');
+// Only trust X-Forwarded-For when a proxy you control sets it (Render does). Otherwise
+// anyone can forge it and dodge the per-IP limits.
+if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+app.use((_q, res, next) => {
+  res.set({
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; frame-src https://challenges.cloudflare.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Strict-Transport-Security': 'max-age=31536000',
+  });
+  next();
+});
 app.get('/healthz', (_q, r) => r.send('ok'));
 app.use(express.static(path.join(ROOT, 'public')));
 app.get('/vendor/web3.js', (_q, r) => r.sendFile(path.join(ROOT, 'node_modules/@solana/web3.js/lib/index.iife.min.js')));
+app.use('/api', express.json({ limit: '8kb' }), (req, res, next) => {
+  if (!apiLimit.allow(req.ip)) return res.status(429).json({ error: 'Too many requests. Slow down a little.' });
+  next();
+});
 
-class UserError extends Error {}
+class UserError extends Error { constructor(m, status = 400) { super(m); this.status = status; } }
 const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (!(e instanceof UserError)) console.error(e);
-  res.status(e instanceof UserError ? 400 : 500).json({ error: e instanceof UserError ? e.message : 'Something went wrong on the server. Try again.' });
+  res.status(e instanceof UserError ? e.status : 500).json({ error: e instanceof UserError ? e.message : 'Something went wrong on the server. Try again.' });
 });
+const fail = (reason, status = 400) => { if (reason) throw new UserError(reason, status); };
 function wallet(s) {
-  try { const k = new PublicKey(s); if (!PublicKey.isOnCurve(k.toBytes())) throw 0; return k; }
+  try { const k = new PublicKey(String(s)); if (!PublicKey.isOnCurve(k.toBytes())) throw 0; return k; }
   catch { throw new UserError('That is not a valid Solana wallet address.'); }
 }
 function amount(n) {
-  if (!Number.isInteger(n) || n < MIN_BET || n > MAX_BET) throw new UserError(`Bets must be whole numbers from ${MIN_BET} to ${MAX_BET}.`);
+  if (!Number.isSafeInteger(n) || n < MIN_BET || n > MAX_BET) throw new UserError(`Bets must be whole numbers from ${MIN_BET} to ${MAX_BET}.`);
   return n;
 }
-async function ensureBankroll(maxPayout) {
-  if ((await tokenBalance(house.publicKey, token)) < maxPayout) throw new UserError('The house cannot cover that bet right now.');
+async function guardSol(cost) {
+  const why = await solFloor.check(cost);
+  if (why) { alert(`house SOL is at or near the ${MIN_HOUSE_SOL} SOL floor; faucet and betting are paused. Top up ${house.publicKey.toBase58()}.`); fail(why, 503); }
 }
+async function verifyTurnstile(tokenStr, ip) {
+  if (!TURNSTILE_SECRET) return;
+  if (!tokenStr) fail('Please complete the check first.');
+  const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST', body: new URLSearchParams({ secret: TURNSTILE_SECRET, response: String(tokenStr), remoteip: ip }),
+  }).then((x) => x.json()).catch(() => ({ success: false }));
+  if (!r.success) fail('The human check failed. Please try again.');
+}
+function remember(entry) {
+  if (pending.size >= MAX_PENDING) fail('The casino is busy. Try again in a minute.', 503);
+  const id = randomUUID();
+  pending.set(id, { ...entry, expires: Date.now() + 90_000 });
+  return id;
+}
+async function buildForPlayer(instructions) {
+  const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash('confirmed');
+  const tx = new Transaction({ feePayer: house.publicKey, blockhash, lastValidBlockHeight }).add(...instructions);
+  return { blockhash, lastValidBlockHeight, message: tx.serializeMessage(), b64: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64') };
+}
+/** Checks the signed transaction is exactly the one we built, co-signs it, sends it and waits. */
+async function cosignAndSend(p, b64) {
+  let tx;
+  try { tx = Transaction.from(Buffer.from(String(b64), 'base64')); } catch { fail('Could not read the signed transaction.'); }
+  if (!tx.serializeMessage().equals(p.message)) fail('The signed transaction does not match. Please try again.');
+  tx.partialSign(house);
+  if (!tx.verifySignatures()) fail('Your wallet signature is missing or invalid.');
+  solFloor.spend(p.cost);
+  // Preflight simulation stays on: a transaction that would fail is rejected before it
+  // lands, so the house doesn't pay its fee.
+  const sig = await c.sendRawTransaction(tx.serialize(), { skipPreflight: false, preflightCommitment: 'confirmed' })
+    .catch((e) => fail('The transaction was rejected: ' + String(e.message).split('\n')[0].slice(0, 160)));
+  const conf = await c.confirmTransaction({ signature: sig, blockhash: p.blockhash, lastValidBlockHeight: p.lastValidBlockHeight }, 'confirmed');
+  if (conf.value.err) fail('The transaction failed on-chain.');
+  return sig;
+}
+const takePending = (id, kind) => {
+  const p = pending.get(String(id));
+  if (!p || p.kind !== kind || p.expires < Date.now()) fail('That request expired. Please try again.');
+  pending.delete(String(id)); // one use only, removed before any await so it can't race
+  return p;
+};
 
 app.get('/api/config', (_q, res) => res.json({
   name: token.name, symbol: token.symbol, mint: token.mint, decimals: token.decimals,
   house: house.publicKey.toBase58(), cluster: 'devnet', faucetAmount: FAUCET_AMOUNT, minBet: MIN_BET, maxBet: MAX_BET,
-  slots: G.SYMBOLS,
+  slots: G.SYMBOLS, turnstileSiteKey: TURNSTILE_SITE_KEY || null,
 }));
 
 app.get('/api/balance/:wallet', wrap(async (req, res) => {
   res.json({ balance: await tokenBalance(wallet(req.params.wallet), token) });
 }));
 
-app.post('/api/faucet', wrap(async (req, res) => {
+/* ---------- faucet ---------- */
+app.post('/api/faucet/prepare', wrap(async (req, res) => {
   const w = wallet(req.body.wallet), key = w.toBase58();
-  // New wallets are free to make, so also limit by IP. Each claim costs the house
-  // devnet SOL (the player's token account rent), which is what this protects.
-  const ipKey = 'ip:' + req.ip, now = Date.now();
-  const recent = (faucetLog[ipKey] || []).filter((t) => t > now - FAUCET_COOLDOWN_MS);
-  const last = faucetLog[key] || 0, wait = last + FAUCET_COOLDOWN_MS - now;
-  if (wait > 0) throw new UserError(`Faucet already used. Try again in ${Math.ceil(wait / 3600000)} h.`);
-  if (recent.length >= FAUCET_PER_IP) throw new UserError('Too many faucet claims from your network today. Try again tomorrow.');
-  faucetLog[key] = now; // claim before sending so double-clicks can't double-pay
-  faucetLog[ipKey] = [...recent, now];
+  const wait = (faucetLog[key] || 0) + DAY - Date.now();
+  if (wait > 0) fail(`Faucet already used. Try again in ${Math.ceil(wait / 3600000)} h.`);
+  // Mark the claim before the first await, so two requests at once can't both pass.
+  faucetLog[key] = Date.now();
+  let counted = false;
   try {
-    const sig = await payFromHouse(w, FAUCET_AMOUNT, token, house);
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(FAUCET_FILE, JSON.stringify(faucetLog));
-    res.json({ amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(w, token) });
-  } catch (e) { delete faucetLog[key]; faucetLog[ipKey] = recent; throw e; }
+    await verifyTurnstile(req.body.turnstileToken, req.ip);
+    await guardSol(FAUCET_COST);
+    if (!faucetLimitIp.allow(req.ip)) fail('Too many faucet claims from your network today. Try again tomorrow.');
+    const capped = ledger.takeFaucet();
+    if (capped) { alert('daily faucet cap reached'); fail(capped, 503); }
+    counted = true;
+    const playerAta = ata(w, token.mintKey);
+    const exists = !!(await c.getAccountInfo(playerAta, 'confirmed'));
+    const send = createTransferCheckedInstruction(houseAta, token.mintKey, playerAta, house.publicKey, toUnits(FAUCET_AMOUNT, token.decimals), token.decimals, [], TOKEN_PROGRAM);
+    // A new account is paid for by the house, so the same transaction makes the house its
+    // close authority: the player can't close it to take that rent. They keep full control
+    // of the tokens. An existing account (from an earlier claim, or one the player paid for
+    // themselves) just receives tokens.
+    saveFaucetLog();
+    if (exists) {
+      // Nothing for the player to sign: send the tokens straight away.
+      solFloor.spend(FEE_PER_SIG);
+      const sig = await payFromHouse(w, FAUCET_AMOUNT, token, house);
+      return res.json({ done: true, amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(w, token) });
+    }
+    const built = await buildForPlayer([
+      createAssociatedTokenAccountIdempotentInstruction(house.publicKey, playerAta, w, token.mintKey, TOKEN_PROGRAM),
+      createSetAuthorityInstruction(playerAta, w, AuthorityType.CloseAccount, house.publicKey, [], TOKEN_PROGRAM),
+      send,
+    ]);
+    const id = remember({ kind: 'faucet', wallet: key, cost: FAUCET_COST, ...built });
+    res.json({ id, tx: built.b64 });
+  } catch (e) {
+    // Nothing was sent, so give the claim back.
+    delete faucetLog[key]; saveFaucetLog();
+    if (counted) ledger.refundFaucet();
+    throw e;
+  }
 }));
 
+app.post('/api/faucet/submit', wrap(async (req, res) => {
+  const p = takePending(req.body.id, 'faucet');
+  try {
+    const sig = await cosignAndSend(p, req.body.tx);
+    res.json({ amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(new PublicKey(p.wallet), token) });
+  } catch (e) {
+    // Nothing landed, so give the claim back.
+    delete faucetLog[p.wallet]; saveFaucetLog(); ledger.refundFaucet();
+    throw e;
+  }
+}));
+
+/* ---------- bets ---------- */
 app.post('/api/bet/prepare', wrap(async (req, res) => {
   const player = wallet(req.body.wallet);
   const game = req.body.game;
-  let stake, params = {};
-  if (game === 'slots') { stake = amount(req.body.amount); await ensureBankroll(stake * G.SLOTS_MAX_MULTIPLIER); }
-  else if (game === 'blackjack') { stake = amount(req.body.amount); await ensureBankroll(stake * G.BLACKJACK_MAX_MULTIPLIER); }
+  let stake, maxPayout, params = {};
+  if (game === 'slots') { stake = amount(req.body.amount); maxPayout = stake * G.SLOTS_MAX_MULTIPLIER; }
+  else if (game === 'blackjack') { stake = amount(req.body.amount); maxPayout = Math.floor(stake * G.BLACKJACK_MAX_MULTIPLIER); }
   else if (game === 'roulette') {
-    const bets = req.body.bets && typeof req.body.bets === 'object' ? req.body.bets : {};
+    const bets = req.body.bets && typeof req.body.bets === 'object' && !Array.isArray(req.body.bets) ? req.body.bets : {};
     const clean = {};
-    for (const [k, v] of Object.entries(bets)) {
-      if (!G.validRouletteKey(k) || !Number.isInteger(v) || v <= 0) throw new UserError('Invalid roulette bet.');
+    const entries = Object.entries(bets);
+    if (entries.length === 0 || entries.length > 50) fail('Invalid roulette bet.');
+    for (const [k, v] of entries) {
+      if (!G.validRouletteKey(k) || !Number.isSafeInteger(v) || v <= 0) fail('Invalid roulette bet.');
       clean[k] = v;
     }
     stake = amount(Object.values(clean).reduce((a, b) => a + b, 0));
     params.bets = clean;
-    await ensureBankroll(G.rouletteMaxPayout(clean));
-  } else throw new UserError('Unknown game.');
-  if ((await tokenBalance(player, token)) < stake) throw new UserError(`Not enough ${token.symbol}. Use the faucet to get some.`);
+    maxPayout = G.rouletteMaxPayout(clean);
+  } else fail('Unknown game.');
 
-  const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash('confirmed');
-  const tx = new Transaction({ feePayer: house.publicKey, blockhash, lastValidBlockHeight }).add(
-    createTransferCheckedInstruction(
-      ata(player, token.mintKey), token.mintKey, ata(house.publicKey, token.mintKey),
-      player, toUnits(stake, token.decimals), token.decimals, [], TOKEN_PROGRAM,
-    ),
-  );
-  const id = randomUUID();
-  pending.set(id, { player, game, stake, params, message: tx.serializeMessage(), blockhash, lastValidBlockHeight, expires: Date.now() + 90_000 });
-  res.json({ id, stake, tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64') });
+  if (!betLimitIp.allow(req.ip) || !betLimitWallet.allow(player.toBase58())) fail('You are betting too fast. Wait a moment.', 429);
+  await guardSol(BET_COST);
+  if ((await tokenBalance(player, token)) < stake) fail(`Not enough ${token.symbol}. Use the faucet to get some.`);
+  // The house must hold enough for this bet's best case on top of every bet in flight.
+  if ((await tokenBalance(house.publicKey, token)) < maxPayout + ledger.exposure) fail('The house cannot cover that bet right now.', 503);
+  const capped = ledger.takeBet(stake, maxPayout);
+  if (capped) { alert('a daily bet or payout limit was reached; betting is paused until tomorrow (UTC)'); fail(capped, 503); }
+
+  try {
+    const built = await buildForPlayer([
+      createTransferCheckedInstruction(ata(player, token.mintKey), token.mintKey, houseAta, player, toUnits(stake, token.decimals), token.decimals, [], TOKEN_PROGRAM),
+    ]);
+    const id = remember({ kind: 'bet', player, game, stake, maxPayout, params, cost: BET_COST, ...built });
+    res.json({ id, stake, tx: built.b64 });
+  } catch (e) { ledger.cancelBet(stake, maxPayout); throw e; }
 }));
 
 app.post('/api/bet/submit', wrap(async (req, res) => {
-  const p = pending.get(req.body.id);
-  if (!p || p.expires < Date.now()) throw new UserError('That bet expired. Place it again.');
-  pending.delete(req.body.id); // one use only
-
-  let tx;
-  try { tx = Transaction.from(Buffer.from(String(req.body.tx), 'base64')); } catch { throw new UserError('Could not read the signed transaction.'); }
-  if (!tx.serializeMessage().equals(p.message)) throw new UserError('The signed transaction does not match the bet. Place it again.');
-  tx.partialSign(house);
-  if (!tx.verifySignatures()) throw new UserError('Your wallet signature is missing or invalid.');
-
-  const betSig = await c.sendRawTransaction(tx.serialize());
-  const conf = await c.confirmTransaction({ signature: betSig, blockhash: p.blockhash, lastValidBlockHeight: p.lastValidBlockHeight }, 'confirmed');
-  if (conf.value.err) throw new UserError('The bet transfer failed on-chain, so no bet was placed.');
+  const p = takePending(req.body.id, 'bet');
+  let betSig;
+  try { betSig = await cosignAndSend(p, req.body.tx); }
+  catch (e) { ledger.cancelBet(p.stake, p.maxPayout); throw e; }
 
   // The stake is now in the house account. Play the game.
   if (p.game === 'blackjack') {
     const hand = G.startBlackjack(p.stake);
-    hand.player = p.player;
-    hand.expires = Date.now() + 3600_000; // abandoned hands are forfeited after an hour
+    Object.assign(hand, { player: p.player, maxPayout: p.maxPayout, expires: Date.now() + 3600_000 });
     hands.set(req.body.id, hand);
     return res.json({ id: req.body.id, betSignature: betSig, ...(await finishHand(req.body.id, hand)) });
   }
   const result = p.game === 'slots' ? G.spinSlots(p.stake) : G.spinRoulette(p.params.bets);
-  const payoutSignature = result.payout > 0 ? await payFromHouse(p.player, result.payout, token, house) : null;
+  const payoutSignature = await settle(p.player, p.stake, p.maxPayout, result.payout);
   res.json({ ...result, stake: p.stake, betSignature: betSig, payoutSignature, balance: await tokenBalance(p.player, token) });
 }));
 
 app.post('/api/blackjack/action', wrap(async (req, res) => {
-  const hand = hands.get(req.body.id);
-  if (!hand || hand.done) throw new UserError('That hand is over.');
-  if (hand.player.toBase58() !== wallet(req.body.wallet).toBase58()) throw new UserError('That hand belongs to another wallet.');
+  const hand = hands.get(String(req.body.id));
+  if (!hand || hand.done) fail('That hand is over.');
+  if (hand.player.toBase58() !== wallet(req.body.wallet).toBase58()) fail('That hand belongs to another wallet.');
   if (req.body.action === 'hit') G.hit(hand);
   else if (req.body.action === 'stand') G.stand(hand);
-  else throw new UserError('Unknown action.');
-  res.json(await finishHand(req.body.id, hand));
+  else fail('Unknown action.');
+  res.json(await finishHand(String(req.body.id), hand));
 }));
 
 async function finishHand(id, hand) {
   const out = G.publicHand(hand);
   if (hand.done) {
-    hands.delete(id);
-    out.payoutSignature = hand.payout > 0 ? await payFromHouse(hand.player, hand.payout, token, house) : null;
+    hands.delete(id); // removed before paying, so a second request can't pay twice
+    out.payoutSignature = await settle(hand.player, hand.bet, hand.maxPayout, hand.payout);
     out.balance = await tokenBalance(hand.player, token);
   }
   return out;
 }
 
+/** Books the result and pays any win. A payout never creates an account. */
+async function settle(player, stake, maxPayout, payout) {
+  if (payout > maxPayout) throw new Error(`payout ${payout} above reserved ${maxPayout}`); // can't happen; refuse if it does
+  ledger.settleBet(stake, maxPayout, payout);
+  if (payout <= 0) return null;
+  try { return await payFromHouse(player, payout, token, house, { createAccount: false }); }
+  catch (e) {
+    const rec = { at: new Date().toISOString(), player: player.toBase58(), payout, error: String(e.message).slice(0, 200) };
+    fs.appendFileSync(path.join(DATA_DIR, 'failed-payouts.jsonl'), JSON.stringify(rec) + '\n');
+    alert(`a payout of ${payout} ${token.symbol} to ${rec.player} failed and was logged in failed-payouts.jsonl`);
+    throw new UserError('Your win was recorded but the payout failed. It has been logged for the operator.', 502);
+  }
+}
+
 setInterval(() => {
   const now = Date.now();
-  for (const [k, v] of pending) if (v.expires < now) pending.delete(k);
-  for (const [k, v] of hands) if (v.expires < now) hands.delete(k);
-}, 60_000).unref();
+  for (const [k, v] of pending) if (v.expires < now) {
+    pending.delete(k);
+    if (v.kind === 'bet') ledger.cancelBet(v.stake, v.maxPayout);
+    if (v.kind === 'faucet') { delete faucetLog[v.wallet]; saveFaucetLog(); ledger.refundFaucet(); }
+  }
+  for (const [k, v] of hands) if (v.expires < now) {
+    // Abandoned hand: the stake stays with the house and the reservation is released.
+    hands.delete(k); ledger.settleBet(v.bet, v.maxPayout, 0);
+  }
+  for (const l of [apiLimit, betLimitIp, betLimitWallet, faucetLimitIp]) l.prune(now);
+}, 30_000).unref();
 
 app.listen(PORT, () => {
   console.log(`${token.name} (${token.symbol}) casino on devnet: http://localhost:${PORT}`);
-  console.log(`House wallet ${house.publicKey.toBase58()}`);
+  console.log(`Hot wallet ${house.publicKey.toBase58()}`);
 });

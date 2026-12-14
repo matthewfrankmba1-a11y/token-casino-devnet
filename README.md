@@ -46,6 +46,13 @@ Create your token. Pick your own name, ticker and bankroll:
 npm run create-token -- --name "Lucky Gold" --symbol LKG --supply 10000000
 ```
 
+Split the house into a hot wallet for the server and a cold wallet you keep offline
+(see [SECURITY.md](SECURITY.md)):
+
+```bash
+npm run harden
+```
+
 Start the casino:
 
 ```bash
@@ -65,6 +72,14 @@ Then connect, press **Get free tokens**, and play.
 | `FAUCET_AMOUNT` | `1000`                         | Tokens per faucet claim                   |
 | `MAX_BET`       | `500`                          | Largest stake per bet or roulette spin    |
 | `FAUCET_PER_IP` | `3`                            | Faucet claims per IP address per 24 hours |
+| `FAUCET_DAILY_MAX` | `200`                       | Faucet claims per UTC day, all players    |
+| `BETS_DAILY_MAX` | `20000`                       | Bets per UTC day, all players             |
+| `DAILY_LOSS_LIMIT` | `100000`                    | Most tokens the house can lose net in a UTC day |
+| `MIN_HOUSE_SOL` | `0.5`                          | Faucet and betting pause before the hot wallet drops below this |
+| `BETS_PER_MIN`  | `20`                           | Bets per minute per IP and per wallet     |
+| `TRUST_PROXY`   | (unset)                        | Set to `1` behind exactly one proxy, such as Render |
+| `ALERT_WEBHOOK_URL` | (unset)                    | Discord webhook for pause and payout-failure alerts |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | (unset) | Cloudflare Turnstile check on the faucet |
 | `DATA_DIR`      | `./data`                       | Where token.json and faucet claims live   |
 | `TOKEN_MINT`    | (unset)                        | Mint address; when set, the name, ticker and decimals are read from the chain instead of `data/token.json` |
 | `HOUSE_SECRET_KEY` | (unset)                     | Contents of `house.json`; when set, used instead of `.keys/house.json` |
@@ -74,7 +89,7 @@ Then connect, press **Get free tokens**, and play.
 1. In the Render dashboard choose **New → Blueprint** and pick this repo. It reads `render.yaml`.
 2. When asked, set the two secrets:
    - `TOKEN_MINT`: the `mint` value from `data/token.json`
-   - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json`, including the square brackets
+   - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json` (the hot key), including the square brackets. Never `cold.json`.
 3. Deploy, then open the `onrender.com` address Render gives you and check that the casino loads.
 4. In the service's **Settings → Custom Domains**, add your domain, for example `casino.example.com`.
 5. At your domain registrar, add the DNS record Render shows you:
@@ -82,13 +97,14 @@ Then connect, press **Get free tokens**, and play.
    - a bare domain such as `example.com` gets an `A` record pointing to Render's IP address (Render shows it on the same screen)
 6. Wait for Render to show the domain as verified. It issues the HTTPS certificate automatically, usually within minutes, but DNS can take up to a day.
 
-The house wallet pays the fees for every bet and faucet claim, so check its devnet SOL
-balance now and then and top it up at https://faucet.solana.com.
+The hot wallet pays the fees for every bet and faucet claim. When it runs low, the
+casino pauses itself (and alerts you if `ALERT_WEBHOOK_URL` is set). Refill it from the
+cold wallet on your own computer with `npm run refill-hot`.
 
 ## How a bet works
 
-1. The browser calls `POST /api/bet/prepare`. The server checks the stake and that
-   the house can cover the biggest possible win. It then builds a `TransferChecked`
+1. The browser calls `POST /api/bet/prepare`. The server checks the stake, the rate and
+   daily limits, the SOL floor, and that the house can cover the biggest possible win. It then builds a `TransferChecked`
    from the player to the house with the house as fee payer, and returns it unsigned.
 2. The player's wallet signs the transaction.
 3. `POST /api/bet/submit` checks that the signed message is byte-for-byte the one
@@ -119,8 +135,8 @@ key that controls the token and its bankroll.
 
 - Pending bets and live blackjack hands are kept in memory. Restarting the server
   forfeits unfinished hands. Run one server process only.
-- The faucet limit is per wallet address, and wallets are free to create. That's fine
-  on devnet, but it's not a real defence against abuse.
+- Wallets and IP addresses are cheap to rotate, so the faucet's real limit is its daily
+  cap. Turn on Turnstile to keep bots from using it up.
 - Devnet is sometimes slow or reset, and public RPC endpoints are rate-limited.
 
 ## Why devnet only
