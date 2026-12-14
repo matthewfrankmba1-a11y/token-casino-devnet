@@ -1,6 +1,6 @@
-# EZBet (Solana devnet)
+# BitWager (Solana devnet)
 
-Live at https://ezbet.fun once deployed. The house token is **Bitties (BITTIES)**.
+Live at https://bitwager.fun once deployed. The house token is **Bitties (BITTIES)**.
 
 A small casino (slots, blackjack, European roulette) whose currency is your own
 SPL token on **Solana devnet**. Devnet is Solana's public test network: its
@@ -45,7 +45,7 @@ npm run setup
 Create your token. Pick your own name, ticker and bankroll:
 
 ```bash
-npm run create-token -- --name "Bitties" --symbol BITTIES --uri https://ezbet.fun/token-metadata.json --supply 10000000
+npm run create-token -- --name "Bitties" --symbol BITTIES --uri https://bitwager.fun/token-metadata.json --supply 10000000
 ```
 
 Split the house into a hot wallet for the server and a cold wallet you keep offline
@@ -93,9 +93,9 @@ Then connect, press **Get free tokens**, and play.
    - `TOKEN_MINT`: the `mint` value from `data/token.json`
    - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json` (the hot key), including the square brackets. Never `cold.json`.
 3. Deploy, then open the `onrender.com` address Render gives you and check that the casino loads.
-4. In the service's **Settings → Custom Domains**, add `ezbet.fun` and `www.ezbet.fun`.
+4. In the service's **Settings → Custom Domains**, add `bitwager.fun` and `www.bitwager.fun`.
 5. At your domain registrar, add the DNS records Render shows you:
-   - `A` record for `@` (that is, `ezbet.fun`) pointing to Render's IP address, shown on the same screen
+   - `A` record for `@` (that is, `bitwager.fun`) pointing to Render's IP address, shown on the same screen
    - `CNAME` record for `www` pointing to `your-service.onrender.com`
 6. Wait for Render to show the domain as verified. It issues the HTTPS certificate automatically, usually within minutes, but DNS can take up to a day.
 
@@ -123,7 +123,7 @@ The token's name, ticker and metadata link live on-chain and are changed with th
 wallet:
 
 ```bash
-npm run update-metadata -- --name "Bitties" --symbol BITTIES --uri https://ezbet.fun/token-metadata.json
+npm run update-metadata -- --name "Bitties" --symbol BITTIES --uri https://bitwager.fun/token-metadata.json
 ```
 
 The link points at `public/token-metadata.json`, which names the logo

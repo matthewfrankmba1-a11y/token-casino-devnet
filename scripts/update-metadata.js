@@ -1,7 +1,7 @@
 // Changes the token's on-chain name, ticker or metadata link. Signed by the cold wallet,
 // which holds the update authority after `npm run harden`. Run on your own computer.
 //
-//   npm run update-metadata -- --name "Bitties" --symbol BITTIES --uri https://ezbet.fun/token-metadata.json
+//   npm run update-metadata -- --name "Bitties" --symbol BITTIES --uri https://bitwager.fun/token-metadata.json
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { SystemProgram, Transaction } from '@solana/web3.js';

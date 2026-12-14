@@ -2,7 +2,7 @@
 // "felt" is the green table look. Kept as its own file because the site's security policy
 // doesn't allow inline scripts.
 (() => {
-  const KEY = 'ezbet.theme';
+  const KEY = 'bitwager.theme';
   const read = () => { try { return localStorage.getItem(KEY) === 'felt' ? 'felt' : 'dark'; } catch { return 'dark'; } };
   const apply = (t) => {
     document.documentElement.dataset.theme = t;
