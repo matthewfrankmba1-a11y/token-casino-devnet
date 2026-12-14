@@ -6,19 +6,23 @@
 <title>EZBet</title>
 <meta name="description" content="Slots, blackjack and roulette with Bitties, a play token on Solana devnet.">
 <link rel="icon" href="/token-logo.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0b0e0d">
+<script src="/theme.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Limelight&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
 /* VOICE occasion: a night at the tables, playful but tidy
    IDEA a green-felt casino table with brass rail, printed layout and chips
    PICTURE the live game surface itself: reels, dealt cards, roulette layout
-   COLOUR felt #0e5a3a ground, deep #072a1c rail, gold #e8b931 accent, red #c8202f, ivory ink
+   COLOUR dark (default): near-black #0b0e0d ground, charcoal panels, gold #e8b931 accent, red #c8202f, ivory ink
+          felt (optional): green #0e5a3a ground, deep #072a1c rail
    TYPE Limelight display + Outfit text
    LAYOUT header with balance, tabs, game left + history right; stacks on phones */
-:root{color-scheme:dark;--felt:#0e5a3a;--deep:#072a1c;--rail:#04190f;--gold:#e8b931;--red:#c8202f;--ink:#f6f1e3;--mute:#b9cfc2;--line:rgba(246,241,227,.18)}
+:root{color-scheme:dark;--bg:#0b0e0d;--glow:#16201c;--edge:#070908;--deep:#101513;--rail:#050706;--panel:rgba(22,28,26,.92);--gold:#e8b931;--red:#c8202f;--ink:#f3efe4;--mute:#a7b3ad;--line:rgba(243,239,228,.14)}
+:root[data-theme=felt]{--bg:#0e5a3a;--glow:#177449;--edge:#0a4a2f;--deep:#072a1c;--rail:#04190f;--panel:rgba(4,25,15,.55);--mute:#b9cfc2;--line:rgba(246,241,227,.18)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
-body{background:var(--felt);background-image:radial-gradient(ellipse at 50% 0,#177449 0,var(--felt) 55%,#0a4a2f 100%);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+body{background:var(--bg);background-image:radial-gradient(ellipse at 50% 0,var(--glow) 0,var(--bg) 55%,var(--edge) 100%);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
 .band{padding:clamp(16px,3vw,32px) max(4vw,16px)}
 .wrap{max-width:1240px;margin:0 auto}
 .top{background:var(--rail);border-bottom:3px solid var(--gold)}
@@ -45,7 +49,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .go{background:var(--gold);color:var(--rail);border-color:var(--gold);font-weight:800;padding:8px 28px}
 .go:hover{background:#f5cd52}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}
-.panel{background:rgba(4,25,15,.55);border:1px solid var(--line);border-radius:18px;padding:clamp(16px,3vw,28px)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:clamp(16px,3vw,28px)}
 .game[hidden]{display:none}
 .msg{min-height:1.6em;font-size:20px;font-weight:600;color:var(--gold);margin:14px 0}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
@@ -58,6 +62,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 #captcha{margin-top:10px;display:flex;justify-content:flex-end}#captcha[hidden]{display:none}
 .tx{font-size:14px;color:var(--mute);margin:0}
 .tx a{color:var(--gold)}
+#theme{min-height:36px;padding:4px 12px;font-size:14px;color:var(--mute)}
 .devnet{background:var(--gold);color:var(--rail);font-weight:800;font-size:13px;border-radius:6px;padding:2px 8px;margin-left:8px;vertical-align:middle}
 .pay{list-style:none;padding:0;margin:16px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:6px 16px;color:var(--mute);font-size:15px}
 .pay li{display:flex;align-items:center;gap:8px}.pay svg{width:26px;height:26px;flex:none}
@@ -104,7 +109,7 @@ ol{padding-left:22px;margin:0}ol li{margin-bottom:8px}
 <header class="band top"><div class="wrap">
   <div><h1>EZBet <span class="devnet">Devnet</span></h1><p class="sub">Betting <b id="tname">…</b> on Solana devnet. Devnet tokens have no value and can't be bought or sold.</p></div>
   <div class="bal"><small>Your balance</small><b><span id="bal">–</span><i class="sym"></i></b>
-    <div class="wallet"><span class="addr" id="addr"></span><button id="connect" class="go">Connect wallet</button><button id="faucet" hidden>Get free tokens</button></div><div id="captcha" hidden></div></div>
+    <div class="wallet"><button id="theme" type="button" aria-label="Switch theme">Felt table</button><span class="addr" id="addr"></span><button id="connect" class="go">Connect wallet</button><button id="faucet" hidden>Get free tokens</button></div><div id="captcha" hidden></div></div>
 </div></header>
 
 <main class="band"><div class="wrap">
