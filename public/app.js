@@ -40,14 +40,14 @@
   const bytesToB64 = (u) => { let s = ''; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
 
   /** Prepares a bet on the server, has the wallet sign it, and submits it. */
-  async function placeBet(payload, msgEl) {
+  async function placeBet(payload, msgEl, base = '/api/bet') {
     if (!me) { toast('Connect a wallet first'); return null; }
     msgEl.textContent = 'Check your wallet to approve the bet…';
-    const prep = await api('/api/bet/prepare', { wallet: me, ...payload });
+    const prep = await api(base + '/prepare', { wallet: me, ...payload });
     const tx = solanaWeb3.Transaction.from(b64ToBytes(prep.tx));
     const signed = await provider.signTransaction(tx);
     msgEl.textContent = 'Bet sent. Waiting for devnet to confirm…';
-    return api('/api/bet/submit', { id: prep.id, tx: bytesToB64(signed.serialize({ requireAllSignatures: false })) });
+    return api(base + '/submit', { id: prep.id, tx: bytesToB64(signed.serialize({ requireAllSignatures: false })) });
   }
   async function guard(fn, msgEl) {
     if (busy) return;
@@ -70,7 +70,7 @@
     $('#connect').textContent = 'Connected'; $('#connect').disabled = true; $('#faucet').hidden = false;
     $('#s-msg').textContent = 'Pull the lever.';
     setBusy(false);
-    refresh();
+    refresh(); loadSports();
   }
   async function refresh() { if (me) setBalance((await api('/api/balance/' + me)).balance); }
   $('#connect').addEventListener('click', connectWallet);
@@ -110,7 +110,8 @@
 
   /* ---------- tabs and chips ---------- */
   function show() {
-    const g = ['slots', 'blackjack', 'roulette'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'slots';
+    const tabs = cfg?.sports ? ['sports', 'slots', 'blackjack', 'roulette'] : ['slots', 'blackjack', 'roulette'];
+    const g = tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : tabs[0];
     $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.g === g));
     $$('.game').forEach((s) => (s.hidden = s.id !== 'g-' + g));
   }
@@ -201,6 +202,83 @@
     bets = {}; paintTable(); setBalance(r.balance); log('Roulette', r.payout - r.stake); showTx('Roulette:', [r.betSignature, r.payoutSignature]);
   }, $('#r-msg')));
 
+  /* ---------- sports pools ---------- */
+  // Everything shown here (team and league names) comes from a third-party feed, so it
+  // is always escaped before it reaches the page.
+  let games = [], league = 'All', sportsBusy = false;
+  const SIDE = { home: 'home', away: 'away', draw: 'Draw' };
+  const leagueGroup = (g) => (g.sport === 'Soccer' ? 'Soccer' : g.league);
+  const when = (t) => {
+    const d = new Date(t), today = new Date().toDateString() === d.toDateString();
+    return (today ? 'Today ' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' · ') + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  };
+  function sideLabel(g, s) { return s === 'draw' ? 'Draw' : s === 'home' ? g.home : g.away; }
+  function status(g) {
+    if (g.state === 'done' || g.state === 'paying') return '<span>Final</span>';
+    if (g.open) return `<span class="open">Open · locks at kickoff</span>`;
+    if (g.status === 'live') return '<span class="live">In play · betting closed</span>';
+    if (g.status === 'final') return '<span>Final · settling</span>';
+    if (g.status === 'void') return '<span>Called off · refunding</span>';
+    return '<span>Closed</span>';
+  }
+  function matchHtml(g) {
+    const total = Object.values(g.totals).reduce((a, b) => a + b, 0);
+    const mine = g.mine.reduce((a, b) => a + b.amount, 0), mySide = g.mine[0]?.side;
+    const order = g.sides.includes('draw') ? ['home', 'draw', 'away'] : ['away', 'home'];
+    const scoreOf = (s) => (s === 'home' ? g.homeScore : s === 'away' ? g.awayScore : null);
+    const showScore = g.homeScore != null && g.awayScore != null && !g.open;
+    const sides = order.map((s) => {
+      const r = g.odds[s];
+      const cls = ['side-btn', mySide === s ? 'mine' : '', g.result?.winner === s ? 'won' : ''].join(' ');
+      const ret = showScore && s !== 'draw' ? `<span class="sc">${fmt(scoreOf(s))}</span>` : `<span class="ret">${r ? r.toFixed(2) + '×' : '–'}</span>`;
+      return `<button class="${cls}" data-game="${esc(g.id)}" data-side="${s}" ${g.open && !sportsBusy && (!mySide || mySide === s) ? '' : 'disabled'} aria-label="Back ${esc(sideLabel(g, s))}">
+        <span class="team">${esc(sideLabel(g, s))}</span>${ret}
+        <small>${fmt(g.totals[s])} ${esc(cfg.symbol)} in pool${s === 'home' ? ' · home' : ''}</small></button>`;
+    }).join('');
+    let foot = total ? `${fmt(total)} ${esc(cfg.symbol)} pooled by ${g.bettors} ${g.bettors === 1 ? 'player' : 'players'}` : 'No bets yet. Be the first.';
+    if (mine) foot += ` · <b>Your bet: ${fmt(mine)} on ${esc(sideLabel(g, mySide))}</b>`;
+    if (g.result) {
+      const res = g.result.kind === 'refund' ? `Refunded${g.result.note ? ' (' + esc(g.result.note) + ')' : g.result.winner ? ' (one-sided pool)' : ''}` : `${esc(sideLabel(g, g.result.winner))} won`;
+      foot = res + ' · ' + foot;
+    }
+    if (g.myPayout) foot += g.myPayout.status === 'paid'
+      ? ` · <b class="up">Paid ${fmt(g.myPayout.amount)}</b> <a href="${explorer(esc(g.myPayout.sig))}" target="_blank" rel="noopener">view</a>`
+      : ` · <b>${fmt(g.myPayout.amount)} ${g.myPayout.status === 'failed' ? 'payout delayed, logged for the operator' : 'paying…'}</b>`;
+    return `<article class="match"><header><span>${esc(g.league)} · ${when(g.start)}</span>${status(g)}</header><div class="sides">${sides}</div><p class="foot">${foot}</p></article>`;
+  }
+  function paintSports() {
+    const groups = ['All', ...new Set(games.map(leagueGroup))];
+    if (!groups.includes(league)) league = 'All';
+    $('#sp-leagues').innerHTML = groups.length > 2 ? groups.map((l) => `<button data-l="${esc(l)}" aria-pressed="${l === league}">${esc(l)}</button>`).join('') : '';
+    const list = games.filter((g) => league === 'All' || leagueGroup(g) === league);
+    $('#sp-games').innerHTML = list.length ? list.map(matchHtml).join('') : `<p class="empty">No games on the board right now. New games are added through the day.</p>`;
+  }
+  async function loadSports() {
+    if (!cfg?.sports) return;
+    try { games = (await api('/api/sports' + (me ? '?wallet=' + encodeURIComponent(me) : ''))).games; paintSports(); }
+    catch (e) { $('#sp-games').innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  }
+  $('#sp-leagues').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { league = b.dataset.l; paintSports(); } });
+  $('#sp-games').addEventListener('click', async (e) => {
+    const b = e.target.closest('.side-btn');
+    if (!b || sportsBusy) return;
+    if (!me) { toast('Connect a wallet first'); return; }
+    const g = games.find((x) => x.id === b.dataset.game);
+    const amount = Math.min(chip, cfg.sports.maxBet);
+    sportsBusy = true; paintSports();
+    const msg = $('#sp-msg');
+    try {
+      const r = await placeBet({ game: g.id, side: b.dataset.side, amount }, msg, '/api/sports');
+      if (r) {
+        msg.textContent = `You put ${fmt(amount)} ${cfg.symbol} on ${sideLabel(g, b.dataset.side)}. Paid out automatically after the final whistle.`;
+        setBalance(r.balance); log('Sports · ' + sideLabel(g, b.dataset.side), -amount); showTx('Sports:', [r.signature]);
+        games = games.map((x) => (x.id === r.game.id ? r.game : x));
+      }
+    } catch (err) { msg.textContent = /reject|cancel|denied/i.test(err.message) ? 'Bet cancelled in your wallet.' : err.message; }
+    finally { sportsBusy = false; paintSports(); }
+  });
+  setInterval(() => { if (cfg?.sports && !document.hidden && !$('#g-sports').hidden && !sportsBusy) loadSports(); }, 30_000);
+
   /* ---------- boot ---------- */
   (async () => {
     try { cfg = await api('/api/config'); }
@@ -211,6 +289,10 @@
     $('#rtp').textContent = 'Return to player ' + ((S.reduce((a, s) => a + (s.w / T) ** 3 * s.p, 0) + 3 * ch * ch * (1 - ch)) * 100).toFixed(1) + '%';
     $('#pay').innerHTML = S.slice().reverse().map((s) => `<li>${svg(s.k)}${svg(s.k)}${svg(s.k)}<b>${s.p}×</b></li>`).join('') + `<li>Any two ${svg('cherry')}<b>1×</b></li>`;
     reels.forEach((el) => (el.innerHTML = svg('seven')));
+    if (cfg.sports) {
+      $('#sp-sub').textContent = `Players bet against players. Winners split the losing side, minus a ${cfg.sports.feeBps / 100}% fee.` + (cfg.sports.demo ? ' Demo games.' : '');
+      loadSports();
+    } else { $('[data-g=sports]').remove(); $('#g-sports').remove(); }
     paintChips(); paintTable(); show(); setBusy(false);
     const p = findProvider();
     if (p?.isConnected || p?.publicKey) connectWallet(); // already trusted: reconnect quietly

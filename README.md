@@ -2,7 +2,7 @@
 
 Live at https://bitwager.fun once deployed. The house token is **Bitties (BITTIES)**.
 
-A small casino (slots, blackjack, European roulette) whose currency is your own
+A peer-to-peer sportsbook plus a small casino (slots, blackjack, European roulette), whose currency is your own
 SPL token on **Solana devnet**. Devnet is Solana's public test network: its
 tokens and SOL are free and have no market value, so this is a play-money casino
 that still uses real wallets and real on-chain transactions.
@@ -19,6 +19,8 @@ at startup. See [Why devnet only](#why-devnet-only).
 - **Real on-chain bets.** Each bet is a token transfer that the player signs. Outcomes are
   decided on the server with Node's CSPRNG, and wins are paid back on-chain.
   Players never need devnet SOL, because the house is the fee payer.
+- **Daily sports pools** for NFL, NBA, MLB, NHL and soccer. Players bet against each
+  other, not the house. See [Sports pools](#sports-pools).
 
 ## Quick start
 
@@ -85,6 +87,12 @@ Then connect, press **Get free tokens**, and play.
 | `DATA_DIR`      | `./data`                       | Where token.json and faucet claims live   |
 | `TOKEN_MINT`    | (unset)                        | Mint address; when set, the name, ticker and decimals are read from the chain instead of `data/token.json` |
 | `HOUSE_SECRET_KEY` | (unset)                     | Contents of `house.json`; when set, used instead of `.keys/house.json` |
+| `SPORTS_PROVIDER` | `thesportsdb`                | `thesportsdb`, `demo` (made-up games) or `off` |
+| `SPORTSDB_KEY`  | `123`                          | TheSportsDB key; the free one works       |
+| `SPORTS_FEE_BPS` | `200`                         | House fee in hundredths of a percent of the losing side (200 = 2%) |
+| `SPORTS_MAX_BET` | `1000`                        | Largest single sports bet                 |
+| `SPORTS_MAX_PER_GAME` | `5000`                   | Most one wallet can stake on one game     |
+| `SPORTS_POLL_MIN` | `10`                         | Minutes between schedule and score checks |
 
 ## Deploy to Render with your own domain
 
@@ -117,6 +125,43 @@ cold wallet on your own computer with `npm run refill-hot`.
 Blackjack hands are kept on the server between hit and stand. The dealer's hole
 card is never sent to the browser before the hand ends.
 
+## Sports pools
+
+Each game on the board has a pool per side: home and away, plus draw for soccer. Players
+pick a side and stake Bitties until kickoff, when the pool locks. The house never takes
+the other side of a bet. It only holds stakes in escrow and keeps a fee.
+
+When the game is final, the winners get their stakes back plus the losing side's stakes,
+shared in proportion to what each winner put in. The fee (2% by default) comes only out
+of the losing side, so a winner always gets back at least what they staked. Example:
+A puts 100 on home, B puts 200 on away, home wins. The fee is 4, so A gets 100 + 196 = 296.
+
+Everyone is refunded in full, with no fee, when:
+
+- the game is postponed, cancelled or abandoned, or no result arrives within 4 days
+- nobody backed the winner, or everybody did
+- an NFL, NBA, MLB or NHL game is reported as a tie
+
+Games and final scores come from [TheSportsDB](https://www.thesportsdb.com). The free key
+works, and the server checks for new games and results every 10 minutes. Leagues: NFL,
+NBA, MLB, NHL, Premier League, Champions League and MLS (edit `LEAGUES` in
+`lib/sports.js`). Set `SPORTS_PROVIDER=demo` to test with made-up games that start
+within minutes and settle themselves.
+
+Rules a player can't get around:
+
+- A bet is checked again just before it is sent. If kickoff passed while the player was
+  signing, nothing is sent.
+- One side per wallet per game, and at most `SPORTS_MAX_PER_GAME` per wallet per game.
+- A game whose kickoff moves later after bets are in stays locked from the original time.
+- Pool stakes are set aside: casino games can only use the bankroll minus what the
+  sportsbook holds for players.
+- Each payout is saved as "sending" before it is sent. If the server stops in the middle,
+  it isn't sent again on restart. It is written to `failed-payouts.jsonl` for you to check.
+
+Results are only as good as the data feed. For anything beyond play tokens you would want
+a second source, or an oracle, before paying out.
+
 ## Changing the token's name or logo
 
 The token's name, ticker and metadata link live on-chain and are changed with the cold
@@ -135,6 +180,9 @@ description, so it only works once the site is live at that address.
 ```
 lib/solana.js           devnet connection and guard, wallet and token helpers
 lib/games.js            game rules and RNG (server side)
+lib/pools.js            sports pool math: shares, fee, refunds
+lib/sports.js           TheSportsDB and demo game feeds
+lib/sportsbook.js       sports board, escrow, settlement and payouts
 scripts/setup-house.js  creates and checks the house wallet
 scripts/create-token.js creates the Token-2022 mint with metadata and mints the bankroll
 scripts/harden.js       moves authorities and excess funds to the cold wallet
@@ -142,11 +190,11 @@ scripts/refill-hot.js   tops the hot wallet up from cold
 scripts/update-metadata.js  renames the token or changes its metadata link
 server.js               Express API and static files
 public/                 the casino page and browser code
-test/                   game-rule tests (npm test)
+test/                   game, guard and sportsbook tests (npm test)
 ```
 
 Secrets live in `.keys/` (house wallet) and state in `data/` (token address,
-faucet claims). Both are git-ignored. Back up `.keys/house.json`: it is the only
+faucet claims, sports pools in `sports.json`). Both are git-ignored. Back up `.keys/house.json`: it is the only
 key that controls the token and its bankroll.
 
 ## Limits

@@ -115,6 +115,28 @@ main{flex:1;padding-block:24px 40px}
 .layout .z{grid-row:span 3}
 .layout em{position:absolute;top:-8px;right:-6px;background:var(--gold);color:var(--on-gold);font-style:normal;font-size:11px;font-weight:700;border-radius:10px;padding:0 5px;z-index:1;line-height:17px}
 
+/* sports */
+.leagues{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.leagues button{min-height:32px;padding:4px 12px;font-size:13px;border-radius:999px;color:var(--mute)}
+.leagues button[aria-pressed=true]{color:var(--ink);border-color:var(--gold)}
+.games{display:grid;gap:12px}
+.match{border:1px solid var(--line);border-radius:12px;background:var(--s2);padding:14px 16px}
+.match header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;font-size:12px;font-weight:600;color:var(--mute);margin-bottom:10px}
+.match header .live{color:var(--dn)}.match header .open{color:var(--up)}
+.sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.side-btn{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;text-align:left;min-height:64px;padding:10px 12px;background:var(--s1)}
+.side-btn .team{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-btn .ret{color:var(--gold);font-variant-numeric:tabular-nums}
+.side-btn small{grid-column:1/-1;font-size:12px;font-weight:500;color:var(--mute);font-variant-numeric:tabular-nums}
+.side-btn.mine{border-color:var(--gold)}
+.side-btn:disabled{opacity:.8}
+.side-btn.won{border-color:var(--up);opacity:1}
+#sp-msg:empty{display:none}
+.side-btn .sc{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+.match .foot{margin:10px 0 0;font-size:13px;color:var(--mute)}
+.match .foot b{color:var(--ink)}
+.empty{color:var(--mute);font-size:14px;margin:8px 0}
+
 /* history */
 .log{list-style:none;margin:0;padding:0}
 .log li{display:flex;justify-content:space-between;gap:10px;padding:10px 22px;border-bottom:1px solid var(--line);font-size:14px}
@@ -156,6 +178,7 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
 <main><div class="wrap">
   <div class="bar">
     <div class="tabs" role="tablist" aria-label="Games">
+      <button role="tab" data-g="sports">Sports</button>
       <button role="tab" data-g="slots">Slots</button>
       <button role="tab" data-g="blackjack">Blackjack</button>
       <button role="tab" data-g="roulette">Roulette</button>
@@ -165,7 +188,16 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
 
   <div class="grid">
     <div class="panel">
-      <section class="game" id="g-slots">
+      <section class="game" id="g-sports">
+        <div class="ph"><h2>Sports pools</h2><p id="sp-sub">Players bet against players. Winners split the losing side.</p></div>
+        <div class="pb">
+          <div class="leagues" id="sp-leagues"></div>
+          <p class="msg" id="sp-msg" aria-live="polite" style="margin:0 0 12px"></p>
+          <div class="games" id="sp-games"><p class="empty">Loading today's games…</p></div>
+        </div>
+      </section>
+
+      <section class="game" id="g-slots" hidden>
         <div class="ph"><h2>Slots</h2><p id="rtp">Three reels, one line</p></div>
         <div class="pb">
           <div class="reels" id="reels"><div class="reel"></div><div class="reel"></div><div class="reel"></div></div>
@@ -209,6 +241,7 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
           <li>Connect Phantom, Solflare or Backpack set to devnet.</li>
           <li>Claim free Bitties from the faucet once a day.</li>
           <li>Each bet is a devnet transaction you sign. Results are settled on-chain, and the house pays the fees.</li>
+          <li>Sports pools: pick a side before kickoff. When the game ends, the winning side shares the losing side's stakes in proportion to what each put in, minus a small fee. Cancelled games and one-sided pools are refunded in full.</li>
         </ol>
       </div>
     </aside>

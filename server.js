@@ -4,6 +4,10 @@
 // wallet, then checked byte-for-byte and co-signed by the house:
 //   POST /api/faucet/prepare -> wallet signs -> POST /api/faucet/submit
 //   POST /api/bet/prepare    -> wallet signs -> POST /api/bet/submit
+//   POST /api/sports/prepare -> wallet signs -> POST /api/sports/submit
+//
+// The sportsbook is peer to peer: stakes sit in escrow in the house account and are paid
+// out to the winning side when the game ends (lib/sportsbook.js). The house only keeps a fee.
 //
 // What bounds the hot wallet's losses (see SECURITY.md for the numbers):
 //   - SOL floor: anything that costs SOL pauses before the balance reaches MIN_HOUSE_SOL
@@ -24,6 +28,8 @@ import {
 import { connect, loadHouse, loadToken, ata, toUnits, tokenBalance, payFromHouse, ROOT, DATA_DIR, TOKEN_PROGRAM } from './lib/solana.js';
 import { RateLimiter, DailyLedger, SolFloor } from './lib/guard.js';
 import * as G from './lib/games.js';
+import { Sportsbook } from './lib/sportsbook.js';
+import { SportsDbProvider, DemoProvider } from './lib/sports.js';
 
 const env = (k, d) => (process.env[k] === undefined || process.env[k] === '' ? d : Number(process.env[k]));
 const PORT = env('PORT', 3000);
@@ -38,6 +44,11 @@ const BETS_PER_MIN = env('BETS_PER_MIN', 20);
 const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET_KEY || '';
 const TURNSTILE_SITE_KEY = process.env.TURNSTILE_SITE_KEY || '';
 const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL || '';
+const SPORTS_PROVIDER = process.env.SPORTS_PROVIDER || 'thesportsdb'; // or 'demo', or 'off'
+const SPORTS_FEE_BPS = env('SPORTS_FEE_BPS', 200);         // 2% of the losing side
+const SPORTS_MAX_BET = env('SPORTS_MAX_BET', 1000);
+const SPORTS_MAX_PER_GAME = env('SPORTS_MAX_PER_GAME', 5000); // per wallet
+const SPORTS_POLL_MIN = env('SPORTS_POLL_MIN', SPORTS_PROVIDER === 'demo' ? 0.5 : 10);
 const DAY = 24 * 3600 * 1000;
 
 // Worst-case SOL each action costs the house: 5,000 lamports per signature, plus the
@@ -81,6 +92,25 @@ function alert(reason) {
   alerted.set(reason, Date.now());
   fetch(ALERT_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `Casino (${token.symbol}): ${reason}` }) }).catch(() => {});
 }
+
+/* ---------- sportsbook ---------- */
+const sportsbook = SPORTS_PROVIDER === 'off' ? null : new Sportsbook({
+  file: path.join(DATA_DIR, 'sports.json'),
+  failedLog: path.join(DATA_DIR, 'failed-payouts.jsonl'),
+  provider: SPORTS_PROVIDER === 'demo' ? new DemoProvider({ everyMs: env('SPORTS_DEMO_EVERY_SEC', 300) * 1000, leadMs: env('SPORTS_DEMO_LEAD_SEC', 240) * 1000, lengthMs: env('SPORTS_DEMO_LENGTH_SEC', 120) * 1000 }) : new SportsDbProvider({ key: process.env.SPORTSDB_KEY || '123' }),
+  feeBps: SPORTS_FEE_BPS, maxPerWallet: SPORTS_MAX_PER_GAME, alert,
+  pay: async (w, n) => { solFloor.spend(FEE_PER_SIG); return payFromHouse(new PublicKey(w), n, token, house, { createAccount: false }); },
+});
+let sportsUpdated = null, refreshing = false;
+async function refreshSports() {
+  if (!sportsbook || refreshing) return;
+  refreshing = true;
+  try { await sportsbook.refresh(); sportsUpdated = Date.now(); }
+  catch (e) { console.warn('[sports] refresh failed:', e.message); }
+  finally { refreshing = false; }
+}
+/** House tokens free for casino games: everything except what the sportsbook holds for players. */
+const casinoFloat = async () => (await tokenBalance(house.publicKey, token)) - (sportsbook ? sportsbook.escrow() : 0);
 
 /* ---------- app ---------- */
 const app = express();
@@ -169,6 +199,7 @@ app.get('/api/config', (_q, res) => res.json({
   name: token.name, symbol: token.symbol, mint: token.mint, decimals: token.decimals,
   house: house.publicKey.toBase58(), cluster: 'devnet', faucetAmount: FAUCET_AMOUNT, minBet: MIN_BET, maxBet: MAX_BET,
   slots: G.SYMBOLS, turnstileSiteKey: TURNSTILE_SITE_KEY || null,
+  sports: sportsbook ? { feeBps: SPORTS_FEE_BPS, maxBet: SPORTS_MAX_BET, maxPerGame: SPORTS_MAX_PER_GAME, demo: SPORTS_PROVIDER === 'demo' } : null,
 }));
 
 app.get('/api/balance/:wallet', wrap(async (req, res) => {
@@ -256,7 +287,7 @@ app.post('/api/bet/prepare', wrap(async (req, res) => {
   await guardSol(BET_COST);
   if ((await tokenBalance(player, token)) < stake) fail(`Not enough ${token.symbol}. Use the faucet to get some.`);
   // The house must hold enough for this bet's best case on top of every bet in flight.
-  if ((await tokenBalance(house.publicKey, token)) < maxPayout + ledger.exposure) fail('The house cannot cover that bet right now.', 503);
+  if ((await casinoFloat()) < maxPayout + ledger.exposure) fail('The house cannot cover that bet right now.', 503);
   const capped = ledger.takeBet(stake, maxPayout);
   if (capped) { alert('a daily bet or payout limit was reached; betting is paused until tomorrow (UTC)'); fail(capped, 503); }
 
@@ -297,6 +328,54 @@ app.post('/api/blackjack/action', wrap(async (req, res) => {
   res.json(await finishHand(String(req.body.id), hand));
 }));
 
+/* ---------- sportsbook ---------- */
+app.get('/api/sports', wrap(async (req, res) => {
+  if (!sportsbook) fail('The sportsbook is off.', 404);
+  const w = req.query.wallet ? wallet(req.query.wallet).toBase58() : null;
+  res.json({ updated: sportsUpdated, feeBps: SPORTS_FEE_BPS, games: sportsbook.board(w) });
+}));
+
+app.post('/api/sports/prepare', wrap(async (req, res) => {
+  if (!sportsbook) fail('The sportsbook is off.', 404);
+  const player = wallet(req.body.wallet), key = player.toBase58();
+  const stake = req.body.amount;
+  if (!Number.isSafeInteger(stake) || stake < MIN_BET || stake > SPORTS_MAX_BET) fail(`Bets must be whole numbers from ${MIN_BET} to ${SPORTS_MAX_BET}.`);
+  const gameId = String(req.body.game || '').slice(0, 64), side = String(req.body.side || '');
+  if (!betLimitIp.allow(req.ip) || !betLimitWallet.allow(key)) fail('You are betting too fast. Wait a moment.', 429);
+  await guardSol(BET_COST);
+  if ((await tokenBalance(player, token)) < stake) fail(`Not enough ${token.symbol}. Use the faucet to get some.`);
+  // Counts toward the daily bet cap. Stake and "max payout" are equal because the house
+  // never pays a sports win from its own money, so this adds no exposure.
+  const capped = ledger.takeBet(stake, stake);
+  if (capped) fail(capped, 503);
+  const id = randomUUID();
+  const why = sportsbook.hold(id, gameId, key, side, stake);
+  if (why) { ledger.cancelBet(stake, stake); fail(why); }
+  try {
+    const built = await buildForPlayer([
+      createTransferCheckedInstruction(ata(player, token.mintKey), token.mintKey, houseAta, player, toUnits(stake, token.decimals), token.decimals, [], TOKEN_PROGRAM),
+    ]);
+    if (pending.size >= MAX_PENDING) fail('The casino is busy. Try again in a minute.', 503);
+    pending.set(id, { kind: 'sports', player: key, stake, cost: BET_COST, expires: Date.now() + 90_000, ...built });
+    res.json({ id, stake, tx: built.b64 });
+  } catch (e) { sportsbook.release(id); ledger.cancelBet(stake, stake); throw e; }
+}));
+
+app.post('/api/sports/submit', wrap(async (req, res) => {
+  const id = String(req.body.id);
+  const p = takePending(id, 'sports');
+  const h = sportsbook.holds.get(id);
+  const g = h && sportsbook.games.get(h.gameId);
+  // Kickoff may have passed while the player was signing: then nothing is sent.
+  if (!g || !sportsbook.isOpen(g)) { sportsbook.release(id); ledger.cancelBet(p.stake, p.stake); fail('Betting on that game closed while you were signing. Nothing was sent.'); }
+  let sig;
+  try { sig = await cosignAndSend(p, req.body.tx); }
+  catch (e) { sportsbook.release(id); ledger.cancelBet(p.stake, p.stake); throw e; }
+  ledger.settleBet(p.stake, p.stake, p.stake); // no house win or loss on a pool bet
+  const game = sportsbook.commit(id, sig);
+  res.json({ signature: sig, game: sportsbook.view(game, p.player), balance: await tokenBalance(new PublicKey(p.player), token) });
+}));
+
 async function finishHand(id, hand) {
   const out = G.publicHand(hand);
   if (hand.done) {
@@ -326,6 +405,7 @@ setInterval(() => {
   for (const [k, v] of pending) if (v.expires < now) {
     pending.delete(k);
     if (v.kind === 'bet') ledger.cancelBet(v.stake, v.maxPayout);
+    if (v.kind === 'sports') { sportsbook.release(k); ledger.cancelBet(v.stake, v.stake); }
     if (v.kind === 'faucet') { delete faucetLog[v.wallet]; saveFaucetLog(); ledger.refundFaucet(); }
   }
   for (const [k, v] of hands) if (v.expires < now) {
@@ -334,6 +414,11 @@ setInterval(() => {
   }
   for (const l of [apiLimit, betLimitIp, betLimitWallet, faucetLimitIp]) l.prune(now);
 }, 30_000).unref();
+
+if (sportsbook) {
+  refreshSports();
+  setInterval(refreshSports, SPORTS_POLL_MIN * 60_000).unref();
+}
 
 app.listen(PORT, () => {
   console.log(`${token.name} (${token.symbol}) casino on devnet: http://localhost:${PORT}`);

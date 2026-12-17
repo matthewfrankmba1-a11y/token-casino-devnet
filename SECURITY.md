@@ -11,6 +11,7 @@ are layered. Each one caps the damage if another fails.
 | steals the hot key from the server             | the hot float: 500,000 tokens and about 2 SOL. They can't mint tokens or change the token, because those powers are in the cold wallet. |
 | abuses the faucet with endless wallets and IPs | 200 claims a day, then the faucet stops (about 0.42 SOL of rent a day, which stays recoverable) |
 | wins at an impossible rate                     | 100,000 tokens of net payouts a day, then betting stops        |
+| bets on sports to drain the house              | nothing: pool winners are paid only from the losing side's stakes, so settlement always pays out at most what was staked |
 | floods bets to burn fees                       | 20,000 bets a day (about 0.3 SOL of fees), then betting stops  |
 | does all of the above at once                  | everything that costs SOL pauses at 0.5 SOL, so the wallet never reaches zero |
 
@@ -68,6 +69,9 @@ tried against the live devnet token and refused:
 - five simultaneous faucet claims from one wallet (one accepted)
 - forged IP headers, malformed bets and API floods
 - bets past the daily payout limit, and any action below the SOL floor
+- sports bets after kickoff, on both sides of one game, and over the per-game cap; a
+  payout interrupted by a crash is logged, not paid twice; payouts plus fee always
+  equal the pool (500 random pools)
 
 ## Operating checklist
 

@@ -31,6 +31,12 @@ services:
         value: "100000"
       - key: MIN_HOUSE_SOL
         value: "0.5"
+      - key: SPORTS_PROVIDER     # thesportsdb (real games), demo (made-up games) or off
+        value: thesportsdb
+      - key: SPORTS_FEE_BPS      # 200 = 2% of the losing side of each pool
+        value: "200"
+      - key: SPORTS_MAX_BET
+        value: "1000"
       - key: ALERT_WEBHOOK_URL   # optional: a Discord webhook for limit and low-balance alerts
         sync: false
       - key: TURNSTILE_SITE_KEY  # optional: Cloudflare Turnstile human check on the faucet
