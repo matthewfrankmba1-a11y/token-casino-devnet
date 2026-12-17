@@ -17,6 +17,7 @@
 //   - faucet accounts make the house their close authority, so rent can't be pulled out
 //   - payouts never create accounts, so the house never pays rent twice
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
@@ -33,6 +34,7 @@ import { SportsDbProvider, DemoProvider } from './lib/sports.js';
 
 const env = (k, d) => (process.env[k] === undefined || process.env[k] === '' ? d : Number(process.env[k]));
 const PORT = env('PORT', 3000);
+const HOST = process.env.HOST || '0.0.0.0'; // hosts such as Render need every interface, not just localhost
 const FAUCET_AMOUNT = env('FAUCET_AMOUNT', 1000);
 const FAUCET_PER_IP = env('FAUCET_PER_IP', 3);
 const FAUCET_DAILY_MAX = env('FAUCET_DAILY_MAX', 200);
@@ -59,9 +61,26 @@ const TOKEN_ACCOUNT_RENT = 2_100_000;
 const FAUCET_COST = 2 * FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
 const BET_COST = 2 * FEE_PER_SIG + FEE_PER_SIG; // bet (2 signatures) + payout (1)
 
-const c = await connect();
-const house = loadHouse();
-const token = await loadToken();
+// Bind the port before anything slow: hosts such as Render watch for an open port and
+// give up on deploys that take too long to open one. Until the casino is ready, every
+// request (including /healthz) gets a 503, so the health check only passes once it is.
+let handler = null;
+const server = http.createServer((req, res) => {
+  if (handler) return handler(req, res);
+  res.writeHead(503, { 'content-type': 'text/plain', 'retry-after': '5' }).end('Starting up, try again in a moment.');
+});
+server.listen(PORT, HOST, () => console.log(`Listening on ${HOST}:${PORT}, connecting to devnet...`));
+
+let c, house, token;
+try {
+  c = await connect();
+  house = loadHouse();
+  token = await loadToken();
+} catch (e) {
+  console.error(`\nThe casino could not start: ${e.message}`);
+  if (process.env.RENDER) console.error('On Render, check the service\'s Environment tab: TOKEN_MINT and HOUSE_SECRET_KEY must both be set. See "Deploy to Render" in README.md.');
+  process.exit(1);
+}
 const houseAta = ata(house.publicKey, token.mintKey);
 
 const FAUCET_FILE = path.join(DATA_DIR, 'faucet.json');
@@ -420,7 +439,6 @@ if (sportsbook) {
   setInterval(refreshSports, SPORTS_POLL_MIN * 60_000).unref();
 }
 
-app.listen(PORT, () => {
-  console.log(`${token.name} (${token.symbol}) casino on devnet: http://localhost:${PORT}`);
-  console.log(`Hot wallet ${house.publicKey.toBase58()}`);
-});
+handler = app;
+console.log(`${token.name} (${token.symbol}) casino on devnet is ready: http://localhost:${PORT}`);
+console.log(`Hot wallet ${house.publicKey.toBase58()}`);
