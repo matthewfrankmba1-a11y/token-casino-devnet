@@ -54,6 +54,7 @@ test('a win pays twice the stake once, a loss pays nothing', async () => {
   assert.deepEqual(t.settled, ['w', 'l']);
   assert.equal(t.flips.view(t.flips.flips.get('w')).payoutSignature, 'paysig');
   assert.equal(t.flips.view(t.flips.flips.get('l')).payout, 0);
+  assert.ok(t.flips.flips.get('l').settledAt > 0);
 });
 
 test('nothing is decided until the oracles answer', async () => {
