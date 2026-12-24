@@ -9,10 +9,10 @@ are layered. Each one caps the damage if another fails.
 | If an attacker...                              | The most they can take                                        |
 |------------------------------------------------|----------------------------------------------------------------|
 | steals the hot key from the server             | the hot float: 500,000 tokens and about 2 SOL. They can't mint tokens or change the token, because those powers are in the cold wallet. |
-| abuses the faucet with endless wallets and IPs | 200 claims a day, then the faucet stops (about 0.42 SOL of rent a day, which stays recoverable) |
+| abuses the faucet with endless wallets and IPs | 200 claims a day, then the faucet stops (about 0.42 devnet SOL of rent a day) |
 | wins at an impossible rate                     | 100,000 tokens of net payouts a day, then betting stops        |
 | bets on sports to drain the house              | nothing: pool winners are paid only from the losing side's stakes, so settlement always pays out at most what was staked |
-| floods bets to burn fees                       | 20,000 bets a day (about 0.3 SOL of fees), then betting stops  |
+| floods bets to burn fees                       | 20,000 bets a day (about 0.3 SOL of fees, or 1.3 SOL if every bet carries the highest priority fee allowed), then betting stops |
 | floods coin flips to burn SOL                  | 100 flips a day, then flips stop (about 0.1 SOL a day, which doesn't come back) |
 | does all of the above at once                  | everything that costs SOL pauses at 0.5 SOL, so the wallet never reaches zero |
 
@@ -36,12 +36,18 @@ accepted. A bet is refused unless today's losses, plus every bet in flight winni
 maximum, stay within the daily limit. The house must also hold enough tokens to cover all
 of those wins at once.
 
-**5. No rent leaks.** When the faucet creates a player's token account, the same
-transaction makes the house its close authority. The player can't close the account to
-take the rent the house paid. Payouts never create accounts.
+**5. Rent is capped, not locked.** The faucet pays about 0.0021 devnet SOL of rent for a new
+player's token account. A player can empty and close the account to keep that rent, so the
+daily faucet cap and the SOL floor are what bound it. The house used to take close authority
+over the account to prevent this. That needed the player to sign an authority change, which
+is what wallet-draining sites ask for, so it was removed. Payouts never create accounts.
 
 **6. The house signs only what it built.** The server builds every transaction, and
-co-signs only if the player's signed copy matches byte-for-byte. Each one can be used
+co-signs only if the player's signed copy still holds exactly those instructions, with the
+same fee payer, signers and blockhash. Wallets such as Phantom add their own safety checks,
+so `lib/txcheck.js` allows two additions that can't move tokens, SOL or authority: read-only
+Lighthouse assertions, and compute budget settings with a priority fee of at most 50,000
+lamports. Anything else is refused. Each one can be used
 once and expires after 90 seconds. Preflight simulation is on, so a transaction that
 would fail is rejected before the house pays its fee.
 
@@ -65,7 +71,6 @@ SOL floor, a daily cap, or a failed payout is hit, at most once an hour per reas
 tried against the live devnet token and refused:
 
 - minting with the hot key (refused by the chain after hardening)
-- closing a faucet-created account to take its rent ("owner does not match")
 - tampered, unsigned and replayed transactions
 - five simultaneous faucet claims from one wallet (one accepted)
 - forged IP headers, malformed bets and API floods

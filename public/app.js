@@ -98,14 +98,10 @@
     $('#faucet').disabled = true;
     try {
       const turnstileToken = await humanCheck();
-      let r = await api('/api/faucet/prepare', { wallet: me, turnstileToken });
-      if (!r.done) {
-        toast('Approve the claim in your wallet');
-        const signed = await provider.signTransaction(solanaWeb3.Transaction.from(b64ToBytes(r.tx)));
-        r = await api('/api/faucet/submit', { id: r.id, tx: bytesToB64(signed.serialize({ requireAllSignatures: false })) });
-      }
+      toast('Sending your tokens…');
+      const r = await api('/api/faucet', { wallet: me, turnstileToken });
       setBalance(r.balance); log('Faucet', r.amount); toast(`${fmt(r.amount)} ${cfg.symbol} sent to your wallet`); showTx('Faucet:', [r.signature]);
-    } catch (e) { toast(/reject|cancel|denied/i.test(e.message) ? 'Claim cancelled in your wallet.' : e.message); }
+    } catch (e) { toast(e.message); }
     finally { $('#faucet').disabled = false; }
   });
 

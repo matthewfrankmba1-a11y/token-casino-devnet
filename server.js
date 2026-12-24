@@ -1,8 +1,7 @@
 // Casino server: serves the page, hands out play tokens, and settles bets on devnet.
 //
-// Every transaction that costs the house anything is built here, signed by the player's
-// wallet, then checked byte-for-byte and co-signed by the house:
-//   POST /api/faucet/prepare -> wallet signs -> POST /api/faucet/submit
+// Free tokens (POST /api/faucet) are sent by the house alone. Every bet is built here, signed
+// by the player's wallet, then checked (lib/txcheck.js) and co-signed by the house:
 //   POST /api/bet/prepare    -> wallet signs -> POST /api/bet/submit
 //   POST /api/sports/prepare -> wallet signs -> POST /api/sports/submit
 //
@@ -17,20 +16,19 @@
 //   - daily caps on faucet claims, bets and net token payouts, saved across restarts
 //   - in-flight bets reserve their worst-case payout, so concurrent bets can't overcommit
 //   - per-IP and per-wallet rate limits; optional Cloudflare Turnstile on the faucet
-//   - faucet accounts make the house their close authority, so rent can't be pulled out
 //   - payouts never create accounts, so the house never pays rent twice
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import express from 'express';
 import bs58 from 'bs58';
-import { PublicKey, Transaction, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { ComputeBudgetProgram, PublicKey, Transaction, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import {
-  createTransferCheckedInstruction, createAssociatedTokenAccountIdempotentInstruction,
-  createSetAuthorityInstruction, AuthorityType,
+  createTransferCheckedInstruction,
 } from '@solana/spl-token';
 import { connect, loadHouse, loadToken, ata, toUnits, tokenBalance, payFromHouse, memoInstruction, ROOT, DATA_DIR, TOKEN_PROGRAM } from './lib/solana.js';
 import { RateLimiter, DailyLedger, SolFloor } from './lib/guard.js';
+import { checkSigned } from './lib/txcheck.js';
 import * as G from './lib/games.js';
 import { CoinFlips, SIDES, FLIP_MULTIPLIER, betMemo } from './lib/coinflip.js';
 import { networkStateAddress, decodeNetworkState, requestAddress, decodeRequest, requestInstruction } from './lib/vrf.js';
@@ -60,11 +58,10 @@ const COINFLIP_DAILY_MAX = env('COINFLIP_DAILY_MAX', 100);
 const DAY = 24 * 3600 * 1000;
 
 // Worst-case SOL each action costs the house: 5,000 lamports per signature, plus the
-// rent for a new Token-2022 token account (rent stays locked in the account, not lost,
-// because the house holds its close authority).
+// rent for a new Token-2022 token account.
 const FEE_PER_SIG = 5_000;
 const TOKEN_ACCOUNT_RENT = 2_100_000;
-const FAUCET_COST = 2 * FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
+const FAUCET_COST = FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
 const BET_COST = 2 * FEE_PER_SIG + FEE_PER_SIG; // bet (2 signatures) + payout (1)
 // A coin flip also pays ORAO's fee (read from the chain) and the rent of the request account.
 // On devnet in December 2026 that was 0.0026 SOL up front. ORAO returns most of the rent when it
@@ -216,19 +213,26 @@ function remember(entry) {
   pending.set(id, { ...entry, expires: Date.now() + 90_000 });
   return id;
 }
+// Setting the priority fee to zero here means a wallet has no reason to add its own, which
+// the house would pay. The unit limit leaves room for the wallet's guard instructions.
+const COMPUTE_BUDGET = [
+  ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+  ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 }),
+];
 async function buildForPlayer(instructions) {
   const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash('confirmed');
-  const tx = new Transaction({ feePayer: house.publicKey, blockhash, lastValidBlockHeight }).add(...instructions);
+  const tx = new Transaction({ feePayer: house.publicKey, blockhash, lastValidBlockHeight }).add(...COMPUTE_BUDGET, ...instructions);
   return { blockhash, lastValidBlockHeight, message: tx.serializeMessage(), b64: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64') };
 }
-/** Checks the signed transaction is exactly the one we built, co-signs it, sends it and waits. */
+/** Checks the signed transaction still does only what we built, co-signs it, sends it and waits. */
 async function cosignAndSend(p, b64, beforeSend = () => {}) {
   let tx;
   try { tx = Transaction.from(Buffer.from(String(b64), 'base64')); } catch { fail('Could not read the signed transaction.'); }
-  if (!tx.serializeMessage().equals(p.message)) fail('The signed transaction does not match. Please try again.');
+  const check = checkSigned(p.message, tx);
+  if (!check.ok) { console.warn('[cosign] refused:', check.why); fail('Your wallet changed this transaction in a way we can\'t accept, so nothing was sent. Please try again.'); }
   tx.partialSign(house);
   if (!tx.verifySignatures()) fail('Your wallet signature is missing or invalid.');
-  solFloor.spend(p.cost);
+  solFloor.spend(p.cost + check.fee);
   beforeSend(bs58.encode(tx.signature));
   // Preflight simulation stays on: a transaction that would fail is rejected before it
   // lands, so the house doesn't pay its fee.
@@ -258,57 +262,34 @@ app.get('/api/balance/:wallet', wrap(async (req, res) => {
 }));
 
 /* ---------- faucet ---------- */
-app.post('/api/faucet/prepare', wrap(async (req, res) => {
+// The house pays for and signs a claim by itself, so there is nothing for the wallet to
+// approve. The player only shares their address.
+app.post('/api/faucet', wrap(async (req, res) => {
   const w = wallet(req.body.wallet), key = w.toBase58();
   const wait = (faucetLog[key] || 0) + DAY - Date.now();
   if (wait > 0) fail(`Faucet already used. Try again in ${Math.ceil(wait / 3600000)} h.`);
   // Mark the claim before the first await, so two requests at once can't both pass.
   faucetLog[key] = Date.now();
-  let counted = false;
+  let counted = false, ipCounted = false;
   try {
     await verifyTurnstile(req.body.turnstileToken, req.ip);
     await guardSol(FAUCET_COST);
     if (!faucetLimitIp.allow(req.ip)) fail('Too many faucet claims from your network today. Try again tomorrow.');
+    ipCounted = true;
     const capped = ledger.takeFaucet();
     if (capped) { alert('daily faucet cap reached'); fail(capped, 503); }
     counted = true;
-    const playerAta = ata(w, token.mintKey);
-    const exists = !!(await c.getAccountInfo(playerAta, 'confirmed'));
-    const send = createTransferCheckedInstruction(houseAta, token.mintKey, playerAta, house.publicKey, toUnits(FAUCET_AMOUNT, token.decimals), token.decimals, [], TOKEN_PROGRAM);
-    // A new account is paid for by the house, so the same transaction makes the house its
-    // close authority: the player can't close it to take that rent. They keep full control
-    // of the tokens. An existing account (from an earlier claim, or one the player paid for
-    // themselves) just receives tokens.
     saveFaucetLog();
-    if (exists) {
-      // Nothing for the player to sign: send the tokens straight away.
-      solFloor.spend(FEE_PER_SIG);
-      const sig = await payFromHouse(w, FAUCET_AMOUNT, token, house);
-      return res.json({ done: true, amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(w, token) });
-    }
-    const built = await buildForPlayer([
-      createAssociatedTokenAccountIdempotentInstruction(house.publicKey, playerAta, w, token.mintKey, TOKEN_PROGRAM),
-      createSetAuthorityInstruction(playerAta, w, AuthorityType.CloseAccount, house.publicKey, [], TOKEN_PROGRAM),
-      send,
-    ]);
-    const id = remember({ kind: 'faucet', wallet: key, cost: FAUCET_COST, ...built });
-    res.json({ id, tx: built.b64 });
+    solFloor.spend(FAUCET_COST);
+    const sig = await payFromHouse(w, FAUCET_AMOUNT, token, house, { createAccount: true });
+    res.json({ amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(w, token) });
   } catch (e) {
+    // The tokens may still arrive, so the claim stays used.
+    if (e.unconfirmed) { console.error(e); fail('Your tokens were sent, but devnet is slow to confirm. Check your balance in a minute.', 504); }
     // Nothing was sent, so give the claim back.
     delete faucetLog[key]; saveFaucetLog();
+    if (ipCounted) faucetLimitIp.undo(req.ip);
     if (counted) ledger.refundFaucet();
-    throw e;
-  }
-}));
-
-app.post('/api/faucet/submit', wrap(async (req, res) => {
-  const p = takePending(req.body.id, 'faucet');
-  try {
-    const sig = await cosignAndSend(p, req.body.tx);
-    res.json({ amount: FAUCET_AMOUNT, signature: sig, balance: await tokenBalance(new PublicKey(p.wallet), token) });
-  } catch (e) {
-    // Nothing landed, so give the claim back.
-    delete faucetLog[p.wallet]; saveFaucetLog(); ledger.refundFaucet();
     throw e;
   }
 }));
@@ -505,7 +486,6 @@ setInterval(() => {
     pending.delete(k);
     if (v.kind === 'bet') { ledger.cancelBet(v.stake, v.maxPayout); if (v.game === 'coinflip') ledger.refundFlip(); }
     if (v.kind === 'sports') { sportsbook.release(k); ledger.cancelBet(v.stake, v.stake); }
-    if (v.kind === 'faucet') { delete faucetLog[v.wallet]; saveFaucetLog(); ledger.refundFaucet(); }
   }
   for (const [k, v] of hands) if (v.expires < now) {
     // Abandoned hand: the stake stays with the house and the reservation is released.
