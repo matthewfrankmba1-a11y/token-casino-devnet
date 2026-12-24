@@ -64,6 +64,11 @@ bots hit the daily cap much more slowly.
 **9. Alerts.** Set `ALERT_WEBHOOK_URL` to a Discord webhook. The server posts when the
 SOL floor, a daily cap, or a failed payout is hit, at most once an hour per reason.
 
+**10. Nicknames can't be used to impersonate or inject.** Setting one needs a message signed by
+that wallet, with a single-use request that expires after 90 seconds. Names are plain ASCII,
+unique by how they look (`B0b` and `Bob` clash), and staff-sounding names are reserved. The page
+escapes them like any other outside text.
+
 ## What's tested
 
 `npm test` covers the caps, reservations, restart persistence and SOL floor. These were

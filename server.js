@@ -28,6 +28,8 @@ import { checkSigned } from './lib/txcheck.js';
 import * as G from './lib/games.js';
 import { Sportsbook } from './lib/sportsbook.js';
 import { SportsDbProvider, DemoProvider } from './lib/sports.js';
+import { Feed } from './lib/feed.js';
+import { Nicknames, nicknameMessage, signedBy } from './lib/nicknames.js';
 
 const env = (k, d) => (process.env[k] === undefined || process.env[k] === '' ? d : Number(process.env[k]));
 const PORT = env('PORT', 3000);
@@ -47,6 +49,8 @@ const SPORTS_FEE_BPS = env('SPORTS_FEE_BPS', 200);         // 2% of the losing s
 const SPORTS_MAX_BET = env('SPORTS_MAX_BET', 1000);
 const SPORTS_MAX_PER_GAME = env('SPORTS_MAX_PER_GAME', 5000); // per wallet
 const SPORTS_POLL_MIN = env('SPORTS_POLL_MIN', SPORTS_PROVIDER === 'demo' ? 0.5 : 10);
+const NICKNAMES_PER_DAY = env('NICKNAMES_PER_DAY', 5);   // changes, per wallet and per IP
+const BLOCKED_NICKNAMES = (process.env.BLOCKED_NICKNAMES || '').split(',');
 const DAY = 24 * 3600 * 1000;
 
 // Worst-case SOL each action costs the house: 5,000 lamports per signature, plus the
@@ -77,6 +81,10 @@ const apiLimit = new RateLimiter(120, 60_000);         // any API call, per IP
 const betLimitIp = new RateLimiter(BETS_PER_MIN, 60_000);
 const betLimitWallet = new RateLimiter(BETS_PER_MIN, 60_000);
 const faucetLimitIp = new RateLimiter(FAUCET_PER_IP, DAY);
+const nickLimitIp = new RateLimiter(NICKNAMES_PER_DAY, DAY);
+const nickLimitWallet = new RateLimiter(NICKNAMES_PER_DAY, DAY);
+const feed = new Feed(path.join(DATA_DIR, 'feed.json'));
+const nicknames = new Nicknames(path.join(DATA_DIR, 'nicknames.json'), BLOCKED_NICKNAMES);
 const pending = new Map(); // id -> transaction awaiting the player's signature
 const hands = new Map();   // id -> live blackjack hand
 const MAX_PENDING = 2000;
@@ -210,6 +218,36 @@ app.get('/api/balance/:wallet', wrap(async (req, res) => {
   res.json({ balance: await tokenBalance(wallet(req.params.wallet), token) });
 }));
 
+/* ---------- recent bets and nicknames ---------- */
+const shortWallet = (w) => w.slice(0, 4) + '…' + w.slice(-4);
+app.get('/api/feed', wrap(async (req, res) => {
+  const me = req.query.wallet ? wallet(req.query.wallet).toBase58() : null;
+  res.json({
+    nickname: me && nicknames.get(me),
+    bets: feed.list(sportsbook ? sportsbook.games.values() : []).map(({ id, wallet: w, ...b }) => ({
+      ...b, nickname: nicknames.get(w), wallet: shortWallet(w), mine: w === me,
+    })),
+  });
+}));
+
+// Naming a wallet needs a signed text message from it, so nobody can name someone else's.
+app.post('/api/nickname/prepare', wrap(async (req, res) => {
+  const w = wallet(req.body.wallet), key = w.toBase58(), name = String(req.body.nickname ?? '').trim();
+  fail(nicknames.problem(key, name));
+  const id = remember({ kind: 'nickname', wallet: w, name });
+  const message = nicknameMessage(name, key, id);
+  pending.get(id).message = message;
+  res.json({ id, message });
+}));
+
+app.post('/api/nickname/submit', wrap(async (req, res) => {
+  const p = takePending(req.body.id, 'nickname'), key = p.wallet.toBase58();
+  if (!signedBy(p.wallet.toBytes(), p.message, req.body.signature)) fail("Your wallet's signature didn't match. Please try again.");
+  if (!nickLimitWallet.allow(key) || !nickLimitIp.allow(req.ip)) fail('Too many nickname changes today. Try again tomorrow.', 429);
+  fail(nicknames.set(key, p.name)); // checked again: someone may have taken it while this player was signing
+  res.json({ nickname: p.name });
+}));
+
 /* ---------- faucet ---------- */
 // The house pays for and signs a claim by itself, so there is nothing for the wallet to
 // approve. The player only shares their address.
@@ -288,6 +326,7 @@ app.post('/api/bet/submit', wrap(async (req, res) => {
   catch (e) { ledger.cancelBet(p.stake, p.maxPayout); throw e; }
 
   // The stake is now in the house account. Play the game.
+  feed.start(String(req.body.id), p.player.toBase58(), p.game, p.stake);
   if (p.game === 'blackjack') {
     const hand = G.startBlackjack(p.stake);
     Object.assign(hand, { player: p.player, maxPayout: p.maxPayout, expires: Date.now() + 3600_000 });
@@ -295,6 +334,7 @@ app.post('/api/bet/submit', wrap(async (req, res) => {
     return res.json({ id: req.body.id, betSignature: betSig, ...(await finishHand(req.body.id, hand)) });
   }
   const result = p.game === 'slots' ? G.spinSlots(p.stake) : G.spinRoulette(p.params.bets);
+  feed.finish(String(req.body.id), result.payout);
   const payoutSignature = await settle(p.player, p.stake, p.maxPayout, result.payout);
   res.json({ ...result, stake: p.stake, betSignature: betSig, payoutSignature, balance: await tokenBalance(p.player, token) });
 }));
@@ -361,6 +401,7 @@ async function finishHand(id, hand) {
   const out = G.publicHand(hand);
   if (hand.done) {
     hands.delete(id); // removed before paying, so a second request can't pay twice
+    feed.finish(id, hand.payout);
     out.payoutSignature = await settle(hand.player, hand.bet, hand.maxPayout, hand.payout);
     out.balance = await tokenBalance(hand.player, token);
   }
@@ -390,9 +431,9 @@ setInterval(() => {
   }
   for (const [k, v] of hands) if (v.expires < now) {
     // Abandoned hand: the stake stays with the house and the reservation is released.
-    hands.delete(k); ledger.settleBet(v.bet, v.maxPayout, 0);
+    hands.delete(k); ledger.settleBet(v.bet, v.maxPayout, 0); feed.finish(k, 0);
   }
-  for (const l of [apiLimit, betLimitIp, betLimitWallet, faucetLimitIp]) l.prune(now);
+  for (const l of [apiLimit, betLimitIp, betLimitWallet, faucetLimitIp, nickLimitIp, nickLimitWallet]) l.prune(now);
 }, 30_000).unref();
 
 if (sportsbook) {
