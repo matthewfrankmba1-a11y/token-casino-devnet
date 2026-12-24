@@ -117,10 +117,16 @@ cold wallet on your own computer with `npm run refill-hot`.
    daily limits, the SOL floor, and that the house can cover the biggest possible win. It then builds a `TransferChecked`
    from the player to the house with the house as fee payer, and returns it unsigned.
 2. The player's wallet signs the transaction.
-3. `POST /api/bet/submit` checks that the signed message is byte-for-byte the one
-   the server built, adds the house signature, sends it, and waits for confirmation.
+3. `POST /api/bet/submit` checks that the signed transaction still contains exactly
+   the instructions the server built, adds the house signature, sends it, and waits for confirmation.
 4. Only after the stake has landed does the server play the game, then pays any win
    from the house wallet. Each prepared bet can be submitted once and expires after 90 seconds.
+
+Wallets may add to a transaction before signing. Phantom adds Lighthouse guard
+instructions that protect the player. `lib/txcheck.js` accepts those and a small, capped
+priority fee, and refuses every other change.
+
+Free tokens need no signature: the house sends them to the connected address by itself.
 
 Blackjack hands are kept on the server between hit and stand. The dealer's hole
 card is never sent to the browser before the hand ends.
@@ -179,6 +185,7 @@ description, so it only works once the site is live at that address.
 
 ```
 lib/solana.js           devnet connection and guard, wallet and token helpers
+lib/txcheck.js          what a wallet may add to a bet before the house co-signs
 lib/games.js            game rules and RNG (server side)
 lib/pools.js            sports pool math: shares, fee, refunds
 lib/sports.js           TheSportsDB and demo game feeds
