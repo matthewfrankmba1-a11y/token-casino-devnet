@@ -67,7 +67,8 @@ const TOKEN_ACCOUNT_RENT = 2_100_000;
 const FAUCET_COST = 2 * FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
 const BET_COST = 2 * FEE_PER_SIG + FEE_PER_SIG; // bet (2 signatures) + payout (1)
 // A coin flip also pays ORAO's fee (read from the chain) and the rent of the request account.
-// ORAO keeps the account as the public record of the result, so that rent doesn't come back.
+// On devnet in December 2026 that was 0.0026 SOL up front. ORAO returns most of the rent when it
+// answers, so a flip ends up costing about 0.001 SOL. This allows for more, to be safe.
 const FLIP_RENT = 4_000_000;
 
 const c = await connect();

@@ -83,7 +83,7 @@ Then connect, press **Get free tokens**, and play.
 | `DAILY_LOSS_LIMIT` | `100000`                    | Most tokens the house can lose net in a UTC day |
 | `MIN_HOUSE_SOL` | `0.5`                          | Faucet and betting pause before the hot wallet drops below this |
 | `COINFLIP` | (on)                         | Set to `off` to hide the coin flip |
-| `COINFLIP_DAILY_MAX` | `100`              | Coin flips per UTC day, all players. Each one costs the house a few thousandths of a SOL |
+| `COINFLIP_DAILY_MAX` | `100`              | Coin flips per UTC day, all players. Each one costs the house about 0.001 SOL |
 | `BETS_PER_MIN`  | `20`                           | Bets per minute per IP and per wallet     |
 | `TRUST_PROXY`   | (unset)                        | Set to `1` behind exactly one proxy, such as Render |
 | `ALERT_WEBHOOK_URL` | (unset)                    | Discord webhook for pause and payout-failure alerts |
@@ -144,6 +144,7 @@ player nor the house can know it in advance or change it.
 3. The coin is the lowest bit of the first byte of the number's SHA-256: 0 is heads, 1 is tails.
 4. The server reads the number and pays wins. If the oracles don't answer within 10 minutes,
    the stake is refunded.
+   On devnet the oracles took about 8 seconds when this was written.
 
 Check any flip from the blockchain alone, without trusting the casino. It needs only the bet's
 transaction signature, no keys:

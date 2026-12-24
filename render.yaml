@@ -29,7 +29,7 @@ services:
         value: "20000"
       - key: DAILY_LOSS_LIMIT
         value: "100000"
-      - key: COINFLIP_DAILY_MAX  # each flip costs the hot wallet a few thousandths of a SOL
+      - key: COINFLIP_DAILY_MAX  # each flip costs the hot wallet about 0.001 SOL
         value: "100"
       - key: MIN_HOUSE_SOL
         value: "0.5"
