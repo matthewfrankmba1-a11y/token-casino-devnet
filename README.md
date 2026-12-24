@@ -73,6 +73,7 @@ Then connect, press **Get free tokens**, and play.
 |-----------------|--------------------------------|-------------------------------------------|
 | `RPC_URL`       | `https://api.devnet.solana.com` | Devnet RPC endpoint (must be devnet)     |
 | `PORT`          | `3000`                         | Web server port                           |
+| `HOST`          | `0.0.0.0`                      | Interface to listen on                    |
 | `FAUCET_AMOUNT` | `1000`                         | Tokens per faucet claim                   |
 | `MAX_BET`       | `500`                          | Largest stake per bet or roulette spin    |
 | `FAUCET_PER_IP` | `3`                            | Faucet claims per IP address per 24 hours |
@@ -96,16 +97,56 @@ Then connect, press **Get free tokens**, and play.
 
 ## Deploy to Render with your own domain
 
-1. In the Render dashboard choose **New → Blueprint** and pick this repo. It reads `render.yaml`.
-2. When asked, set the two secrets:
-   - `TOKEN_MINT`: the `mint` value from `data/token.json`
-   - `HOUSE_SECRET_KEY`: the whole contents of `.keys/house.json` (the hot key), including the square brackets. Never `cold.json`.
-3. Deploy, then open the `onrender.com` address Render gives you and check that the casino loads.
-4. In the service's **Settings → Custom Domains**, add `bitwager.fun` and `www.bitwager.fun`.
-5. At your domain registrar, add the DNS records Render shows you:
+This gets its own Render service, separate from any other site you host on Render
+(such as preordercards.com). Nothing here touches your other services.
+
+### 1. Let Render see this repo
+
+If the repo doesn't appear in Render's list, Render's GitHub app was only given access
+to your other repos. Fix that first:
+
+1. On GitHub, open **Settings → Applications → Installed GitHub Apps → Render → Configure**
+   (or go to https://github.com/settings/installations).
+2. Under **Repository access**, either choose **All repositories**, or keep **Only select
+   repositories** and add `token-casino-devnet`. Press **Save**.
+
+### 2. Create the service from the Blueprint
+
+1. In the Render dashboard choose **New → Blueprint**.
+2. Pick `token-casino-devnet` and branch `main`. Render reads `render.yaml` and shows one
+   new web service named `bitwager` with a 1 GB disk.
+3. Give the Blueprint a name (for example `bitwager`) and fill in the variables it asks for:
+
+   | Variable | What to paste | Required |
+   |----------|---------------|----------|
+   | `TOKEN_MINT` | the `mint` value from `data/token.json` | yes |
+   | `HOUSE_SECRET_KEY` | the whole contents of `.keys/house.json` (the hot key), square brackets included. Never `cold.json`. | yes |
+   | `ALERT_WEBHOOK_URL` | a Discord webhook URL for alerts | no, leave blank |
+   | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile keys for the faucet | no, leave blank |
+
+   Everything else (`NODE_VERSION`, `DATA_DIR`, `TRUST_PROXY`, the limits and the sports
+   settings) is already set by `render.yaml`. Render sets `PORT` itself; the server binds
+   to it on `0.0.0.0`.
+4. Press **Apply**. The `starter` plan is needed because of the disk, which keeps faucet
+   claims, daily limits and sports pools across deploys. Render asks for a card if your
+   workspace has none. To try it for free instead, change `plan: starter` to
+   `plan: free` and delete the `disk:` block in `render.yaml` first, knowing that free
+   services forget that data on each deploy and sleep when idle.
+5. Watch the deploy logs. A good start ends with
+   `Bitties (BITTIES) casino on devnet is ready`. Render's health check (`/healthz`)
+   passes only after that line. If it says `The casino could not start`, the message names
+   the variable to fix under the service's **Environment** tab.
+6. Open the `bitwager-xxxx.onrender.com` address Render gives you and check that the
+   casino loads.
+
+### 3. Point bitwager.fun at it
+
+1. In the service's **Settings → Custom Domains**, add `bitwager.fun` and `www.bitwager.fun`.
+2. At your domain registrar, add the DNS records Render shows you:
    - `A` record for `@` (that is, `bitwager.fun`) pointing to Render's IP address, shown on the same screen
    - `CNAME` record for `www` pointing to `your-service.onrender.com`
-6. Wait for Render to show the domain as verified. It issues the HTTPS certificate automatically, usually within minutes, but DNS can take up to a day.
+3. Wait for Render to show the domain as verified. It issues the HTTPS certificate
+   automatically, usually within minutes, but DNS can take up to a day.
 
 The hot wallet pays the fees for every bet and faucet claim. When it runs low, the
 casino pauses itself (and alerts you if `ALERT_WEBHOOK_URL` is set). Refill it from the
