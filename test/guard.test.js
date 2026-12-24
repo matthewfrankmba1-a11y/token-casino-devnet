@@ -14,6 +14,13 @@ test('rate limiter allows the limit, then refuses until the window passes', () =
   assert.equal(l.allow('a', 1001), true, 'window slides');
 });
 
+test('a hit that is undone does not use up the limit', () => {
+  const l = new RateLimiter(1, 1000);
+  assert.equal(l.allow('a', 0), true);
+  l.undo('a');
+  assert.deepEqual([l.allow('a', 1), l.allow('a', 2)], [true, false]);
+});
+
 test('faucet cap holds and refunds give a slot back', () => {
   const d = new DailyLedger(tmp(), { faucetClaims: 2, bets: 10, houseLoss: 1000 });
   assert.equal(d.takeFaucet(), null);
