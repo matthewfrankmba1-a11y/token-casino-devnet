@@ -197,12 +197,27 @@ scripts/refill-hot.js   tops the hot wallet up from cold
 scripts/update-metadata.js  renames the token or changes its metadata link
 server.js               Express API and static files
 public/                 the casino page and browser code
-test/                   game, guard and sportsbook tests (npm test)
+test/                   game, guard and sportsbook tests, plus smoke tests (npm test)
 ```
 
 Secrets live in `.keys/` (house wallet) and state in `data/` (token address,
 faucet claims, sports pools in `sports.json`). Both are git-ignored. Back up `.keys/house.json`: it is the only
 key that controls the token and its bankroll.
+
+## Tests
+
+```bash
+npm test             # everything
+npm run test:smoke   # just the smoke tests
+```
+
+The smoke tests (`test/smoke.test.js`) start the real server against a fake devnet RPC
+(`test/fake-devnet.js`). It answers with devnet's genesis hash and keeps token balances in
+memory, checking the signature on every transaction it is sent. The tests load the page and
+its assets, claim from the faucet, play slots, roulette and a blackjack hand, back a side in
+the sportsbook (demo games), and check that every token stays accounted for. They need no
+devnet SOL, secrets or network, so they run on every pull request in GitHub Actions
+(`.github/workflows/test.yml`).
 
 ## Limits
 

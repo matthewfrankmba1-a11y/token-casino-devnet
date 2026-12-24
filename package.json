@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test",
+    "test:smoke": "node --test test/smoke.test.js",
     "setup": "node scripts/setup-house.js",
     "create-token": "node scripts/create-token.js",
     "start": "node server.js",
@@ -24,5 +25,9 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "bs58": "^4.0.1",
+    "ws": "^8.23.3"
   }
 }
