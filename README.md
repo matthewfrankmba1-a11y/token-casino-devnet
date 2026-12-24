@@ -2,7 +2,7 @@
 
 Live at https://bitwager.fun once deployed. The house token is **Bitties (BITTIES)**.
 
-A peer-to-peer sportsbook plus a small casino (slots, blackjack, European roulette), whose currency is your own
+A peer-to-peer sportsbook plus a small casino (slots, blackjack, European roulette, coin flip), whose currency is your own
 SPL token on **Solana devnet**. Devnet is Solana's public test network: its
 tokens and SOL are free and have no market value, so this is a play-money casino
 that still uses real wallets and real on-chain transactions.
@@ -19,6 +19,8 @@ at startup. See [Why devnet only](#why-devnet-only).
 - **Real on-chain bets.** Each bet is a token transfer that the player signs. Outcomes are
   decided on the server with Node's CSPRNG, and wins are paid back on-chain.
   Players never need devnet SOL, because the house is the fee payer.
+- **A provably fair coin flip.** The result comes from independent oracles, not this server,
+  and anyone can check it. See [Coin flip](#coin-flip).
 - **Daily sports pools** for NFL, NBA, MLB, NHL and soccer. Players bet against each
   other, not the house. See [Sports pools](#sports-pools).
 
@@ -80,6 +82,8 @@ Then connect, press **Get free tokens**, and play.
 | `BETS_DAILY_MAX` | `20000`                       | Bets per UTC day, all players             |
 | `DAILY_LOSS_LIMIT` | `100000`                    | Most tokens the house can lose net in a UTC day |
 | `MIN_HOUSE_SOL` | `0.5`                          | Faucet and betting pause before the hot wallet drops below this |
+| `COINFLIP` | (on)                         | Set to `off` to hide the coin flip |
+| `COINFLIP_DAILY_MAX` | `100`              | Coin flips per UTC day, all players. Each one costs the house a few thousandths of a SOL |
 | `BETS_PER_MIN`  | `20`                           | Bets per minute per IP and per wallet     |
 | `TRUST_PROXY`   | (unset)                        | Set to `1` behind exactly one proxy, such as Render |
 | `ALERT_WEBHOOK_URL` | (unset)                    | Discord webhook for pause and payout-failure alerts |
@@ -124,6 +128,36 @@ cold wallet on your own computer with `npm run refill-hot`.
 
 Blackjack hands are kept on the server between hit and stand. The dealer's hole
 card is never sent to the browser before the hand ends.
+
+## Coin flip
+
+Pick heads or tails. A win pays 2x and there is no house edge. The result comes from
+[ORAO VRF](https://orao.network), a group of independent oracles on Solana, so neither the
+player nor the house can know it in advance or change it.
+
+1. The player signs one transaction that pays the stake, writes the chosen side on-chain, and
+   asks ORAO for a random number under a new seed. All three happen, or none do, so the bet is
+   locked in before the number exists.
+2. Each oracle signs the seed. ORAO's program checks the signatures and, once a two-thirds
+   majority has answered, stores them combined as the random number. A seed can be used only
+   once: a player who requests it early to peek makes their own bet fail.
+3. The coin is the lowest bit of the first byte of the number's SHA-256: 0 is heads, 1 is tails.
+4. The server reads the number and pays wins. If the oracles don't answer within 10 minutes,
+   the stake is refunded.
+
+Check any flip from the blockchain alone, without trusting the casino. It needs only the bet's
+transaction signature, no keys:
+
+```bash
+npm run verify-flip -- <bet transaction signature>
+```
+
+What you still trust: that ORAO's oracles don't collude with a player or the house, and that
+the house pays. The house wallet sends the winnings, not a smart contract. It can't hide a
+missed payout, because the bet, the result and the payout are all public and `verify-flip`
+reports it.
+
+Open flips are saved in `data/flips.json` and finish after a restart.
 
 ## Sports pools
 
@@ -183,6 +217,9 @@ lib/games.js            game rules and RNG (server side)
 lib/pools.js            sports pool math: shares, fee, refunds
 lib/sports.js           TheSportsDB and demo game feeds
 lib/sportsbook.js       sports board, escrow, settlement and payouts
+lib/vrf.js              ORAO VRF: requests, account decoding, signature checks
+lib/coinflip.js         coin flips: saved state, settlement, refunds
+scripts/verify-flip.js  checks a coin flip using only the blockchain
 scripts/setup-house.js  creates and checks the house wallet
 scripts/create-token.js creates the Token-2022 mint with metadata and mints the bankroll
 scripts/harden.js       moves authorities and excess funds to the cold wallet
@@ -190,11 +227,11 @@ scripts/refill-hot.js   tops the hot wallet up from cold
 scripts/update-metadata.js  renames the token or changes its metadata link
 server.js               Express API and static files
 public/                 the casino page and browser code
-test/                   game, guard and sportsbook tests (npm test)
+test/                   game, guard, coin flip and sportsbook tests (npm test)
 ```
 
 Secrets live in `.keys/` (house wallet) and state in `data/` (token address,
-faucet claims, sports pools in `sports.json`). Both are git-ignored. Back up `.keys/house.json`: it is the only
+faucet claims, sports pools in `sports.json`, coin flips in `flips.json`). Both are git-ignored. Back up `.keys/house.json`: it is the only
 key that controls the token and its bankroll.
 
 ## Limits

@@ -13,6 +13,7 @@ are layered. Each one caps the damage if another fails.
 | wins at an impossible rate                     | 100,000 tokens of net payouts a day, then betting stops        |
 | bets on sports to drain the house              | nothing: pool winners are paid only from the losing side's stakes, so settlement always pays out at most what was staked |
 | floods bets to burn fees                       | 20,000 bets a day (about 0.3 SOL of fees), then betting stops  |
+| floods coin flips to burn SOL                  | 100 flips a day, then flips stop (an estimated 0.5 SOL at most; it doesn't come back) |
 | does all of the above at once                  | everything that costs SOL pauses at 0.5 SOL, so the wallet never reaches zero |
 
 ## The layers
@@ -27,7 +28,7 @@ the hot wallet's balance and refuses if the action would take it below the floor
 check counts spending still in flight, so a burst of requests can't overshoot.
 
 **3. Daily caps, saved to disk.** Faucet claims (`FAUCET_DAILY_MAX`), bets
-(`BETS_DAILY_MAX`) and net payouts (`DAILY_LOSS_LIMIT`) per UTC day. Restarting the
+(`BETS_DAILY_MAX`), coin flips (`COINFLIP_DAILY_MAX`) and net payouts (`DAILY_LOSS_LIMIT`) per UTC day. Restarting the
 server does not reset them.
 
 **4. Worst-case reservations.** Each bet reserves its largest possible win before it's

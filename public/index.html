@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BitWager</title>
-<meta name="description" content="Slots, blackjack and roulette with Bitties, a play token on Solana devnet.">
+<meta name="description" content="Slots, blackjack, roulette and coin flip with Bitties, a play token on Solana devnet.">
 <link rel="icon" href="/token-logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0c0d">
 <script src="/theme.js"></script>
@@ -101,6 +101,18 @@ main{flex:1;padding-block:24px 40px}
 .card.r{color:var(--red)}
 .card.back{background:repeating-linear-gradient(45deg,#1d3557 0 6px,#16294a 6px 12px);border:5px solid #fffdf6}
 
+/* coin flip */
+.flip{display:flex;flex-wrap:wrap;gap:20px 28px;align-items:center;background:var(--felt-table);border:1px solid var(--line);border-radius:14px;padding:22px}
+.coin{width:120px;height:120px;flex:none;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 35% 30%,#f9dd7d,#e8b931 55%,#b98a17);border:5px solid #a87d12;box-shadow:0 6px 16px rgba(0,0,0,.35),inset 0 0 0 4px rgba(255,255,255,.25);color:#4a3606;font-size:18px;font-weight:800}
+.coin[data-side=tails]{background:radial-gradient(circle at 35% 30%,#f1f4f6,#b9c1c8 55%,#87919a);border-color:#6d767e;color:#2b3238}
+.coin.spin{animation:flip .5s linear infinite}
+@keyframes flip{50%{transform:scaleX(.08)}}
+.pick{display:flex;flex-wrap:wrap;gap:10px}
+.pick button{min-width:110px;background:var(--s2)}
+.pick button[aria-pressed=true]{border-color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.proof{font-size:13px;color:var(--mute);margin:14px 0 0}
+.proof a{color:var(--gold);text-decoration:none}.proof a:hover{text-decoration:underline}
+
 /* roulette */
 .wheel{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:18px}
 .wheel .msg{margin:0 0 8px}
@@ -158,8 +170,8 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--s3);border:1px solid var(--line);color:var(--ink);padding:10px 16px;border-radius:10px;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.4);opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.top .wrap{min-height:56px}.brand b{font-size:18px}.top .wrap{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}.brand{grid-column:1/3}.wallet{display:contents}.addr{display:none}#theme{grid-column:3;grid-row:1;justify-self:end;min-height:34px;padding:4px 10px;font-size:13px}.balance{grid-column:1;grid-row:2}#faucet{grid-column:2;grid-row:2;justify-self:end}#connect{grid-column:3;grid-row:2}#connect:disabled{display:none}#faucet:not([hidden]){grid-column:2/4;justify-self:end}#captcha{grid-column:1/-1}.wallet button,.balance{min-height:40px;padding-inline:12px;font-size:14px}.card{width:64px;height:90px}.card span{font-size:26px}.ph,.pb,.pf{padding-inline:16px}.log li{padding-inline:16px}.tabs{width:100%}.tabs button{flex:1;padding-inline:8px}.tx{margin-left:0;flex-basis:100%}}
-@media(prefers-reduced-motion:reduce){.toast,button{transition:none}}
+@media(max-width:600px){.top .wrap{min-height:56px}.brand b{font-size:18px}.top .wrap{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}.brand{grid-column:1/3}.wallet{display:contents}.addr{display:none}#theme{grid-column:3;grid-row:1;justify-self:end;min-height:34px;padding:4px 10px;font-size:13px}.balance{grid-column:1;grid-row:2}#faucet{grid-column:2;grid-row:2;justify-self:end}#connect{grid-column:3;grid-row:2}#connect:disabled{display:none}#faucet:not([hidden]){grid-column:2/4;justify-self:end}#captcha{grid-column:1/-1}.wallet button,.balance{min-height:40px;padding-inline:12px;font-size:14px}.card{width:64px;height:90px}.card span{font-size:26px}.ph,.pb,.pf{padding-inline:16px}.log li{padding-inline:16px}.tabs{width:100%}.tabs{gap:0}.tabs button{flex:auto;padding-inline:4px;font-size:13px;white-space:nowrap}.tx{margin-left:0;flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){.coin.spin{animation:none}.toast,button{transition:none}}
 </style>
 </head>
 <body>
@@ -182,6 +194,7 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
       <button role="tab" data-g="slots">Slots</button>
       <button role="tab" data-g="blackjack">Blackjack</button>
       <button role="tab" data-g="roulette">Roulette</button>
+      <button role="tab" data-g="coinflip">Coin flip</button>
     </div>
     <div class="betsize"><span class="label">Bet size</span><div class="chips" id="chips"></div></div>
   </div>
@@ -227,6 +240,19 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
         </div>
         <div class="pf"><button class="go lg play" id="r-spin">Spin</button><button class="lg" id="r-clear">Clear bets</button><span class="note" id="r-total"></span></div>
       </section>
+
+      <section class="game" id="g-coinflip" hidden>
+        <div class="ph"><h2>Coin flip</h2><p>Pays 2× · No house edge · Provably fair</p></div>
+        <div class="pb">
+          <div class="flip">
+            <div class="coin" id="c-coin" data-side="heads">Heads</div>
+            <div class="pick" id="c-pick" role="group" aria-label="Pick a side"><button class="lg" data-side="heads" aria-pressed="true">Heads</button><button class="lg" data-side="tails" aria-pressed="false">Tails</button></div>
+          </div>
+          <p class="msg" id="c-msg" aria-live="polite">Pick a side and flip.</p>
+          <p class="proof" id="c-proof">Your bet and your pick are locked on-chain before the result exists. Independent ORAO oracles then produce the random number, so neither you nor the house can know it early or change it.</p>
+        </div>
+        <div class="pf"><button class="go lg play" id="c-flip">Flip</button></div>
+      </section>
       <div class="pf" style="border-top:0;padding-top:0"><p class="tx" id="tx"></p></div>
     </div>
 
@@ -241,6 +267,7 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
           <li>Connect Phantom, Solflare or Backpack set to devnet.</li>
           <li>Claim free Bitties from the faucet once a day.</li>
           <li>Each bet is a devnet transaction you sign. Results are settled on-chain, and the house pays the fees.</li>
+          <li>Coin flips are decided by independent oracles, not by BitWager. Every result links to its proof.</li>
           <li>Sports pools: pick a side before kickoff. When the game ends, the winning side shares the losing side's stakes in proportion to what each put in, minus a small fee. Cancelled games and one-sided pools are refunded in full.</li>
         </ol>
       </div>
