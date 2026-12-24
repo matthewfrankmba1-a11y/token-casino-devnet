@@ -5,6 +5,9 @@
 //   POST /api/bet/prepare    -> wallet signs -> POST /api/bet/submit
 //   POST /api/sports/prepare -> wallet signs -> POST /api/sports/submit
 //
+// Coin flips use the bet endpoints, but their result comes from ORAO VRF, not from this
+// server (lib/coinflip.js). The page polls GET /api/coinflip/:id until it's in.
+//
 // The sportsbook is peer to peer: stakes sit in escrow in the house account and are paid
 // out to the winning side when the game ends (lib/sportsbook.js). The house only keeps a fee.
 //
@@ -16,16 +19,19 @@
 //   - payouts never create accounts, so the house never pays rent twice
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import express from 'express';
+import bs58 from 'bs58';
 import { ComputeBudgetProgram, PublicKey, Transaction, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import {
   createTransferCheckedInstruction,
 } from '@solana/spl-token';
-import { connect, loadHouse, loadToken, ata, toUnits, tokenBalance, payFromHouse, ROOT, DATA_DIR, TOKEN_PROGRAM } from './lib/solana.js';
+import { connect, loadHouse, loadToken, ata, toUnits, tokenBalance, payFromHouse, memoInstruction, ROOT, DATA_DIR, TOKEN_PROGRAM } from './lib/solana.js';
 import { RateLimiter, DailyLedger, SolFloor } from './lib/guard.js';
 import { checkSigned } from './lib/txcheck.js';
 import * as G from './lib/games.js';
+import { CoinFlips, SIDES, FLIP_MULTIPLIER, betMemo } from './lib/coinflip.js';
+import { networkStateAddress, decodeNetworkState, requestAddress, decodeRequest, requestInstruction } from './lib/vrf.js';
 import { Sportsbook } from './lib/sportsbook.js';
 import { SportsDbProvider, DemoProvider } from './lib/sports.js';
 import { Feed } from './lib/feed.js';
@@ -49,6 +55,8 @@ const SPORTS_FEE_BPS = env('SPORTS_FEE_BPS', 200);         // 2% of the losing s
 const SPORTS_MAX_BET = env('SPORTS_MAX_BET', 1000);
 const SPORTS_MAX_PER_GAME = env('SPORTS_MAX_PER_GAME', 5000); // per wallet
 const SPORTS_POLL_MIN = env('SPORTS_POLL_MIN', SPORTS_PROVIDER === 'demo' ? 0.5 : 10);
+const COINFLIP = process.env.COINFLIP !== 'off';
+const COINFLIP_DAILY_MAX = env('COINFLIP_DAILY_MAX', 100);
 const NICKNAMES_PER_DAY = env('NICKNAMES_PER_DAY', 5);   // changes, per wallet and per IP
 const BLOCKED_NICKNAMES = (process.env.BLOCKED_NICKNAMES || '').split(',');
 const DAY = 24 * 3600 * 1000;
@@ -59,6 +67,10 @@ const FEE_PER_SIG = 5_000;
 const TOKEN_ACCOUNT_RENT = 2_100_000;
 const FAUCET_COST = FEE_PER_SIG + TOKEN_ACCOUNT_RENT;
 const BET_COST = 2 * FEE_PER_SIG + FEE_PER_SIG; // bet (2 signatures) + payout (1)
+// A coin flip also pays ORAO's fee (read from the chain) and the rent of the request account.
+// On devnet in December 2026 that was 0.0026 SOL up front. ORAO returns most of the rent when it
+// answers, so a flip ends up costing about 0.001 SOL. This allows for more, to be safe.
+const FLIP_RENT = 4_000_000;
 
 const c = await connect();
 const house = loadHouse();
@@ -74,7 +86,7 @@ const saveFaucetLog = () => {
   fs.writeFileSync(FAUCET_FILE + '.tmp', JSON.stringify(faucetLog));
   fs.renameSync(FAUCET_FILE + '.tmp', FAUCET_FILE);
 };
-const ledger = new DailyLedger(path.join(DATA_DIR, 'ledger.json'), { faucetClaims: FAUCET_DAILY_MAX, bets: BETS_DAILY_MAX, houseLoss: DAILY_LOSS_LIMIT });
+const ledger = new DailyLedger(path.join(DATA_DIR, 'ledger.json'), { faucetClaims: FAUCET_DAILY_MAX, bets: BETS_DAILY_MAX, houseLoss: DAILY_LOSS_LIMIT, flips: COINFLIP_DAILY_MAX });
 const solFloor = new SolFloor(() => c.getBalance(house.publicKey, 'confirmed'), MIN_HOUSE_SOL * LAMPORTS_PER_SOL);
 
 const apiLimit = new RateLimiter(120, 60_000);         // any API call, per IP
@@ -116,6 +128,43 @@ async function refreshSports() {
 }
 /** House tokens free for casino games: everything except what the sportsbook holds for players. */
 const casinoFloat = async () => (await tokenBalance(house.publicKey, token)) - (sportsbook ? sportsbook.escrow() : 0);
+
+/* ---------- coin flip ---------- */
+let vrf = null, vrfAt = 0;
+/** ORAO's treasury and fee, refreshed every ten minutes. */
+async function vrfState() {
+  if (!vrf || Date.now() - vrfAt > 600_000) {
+    const info = await c.getAccountInfo(networkStateAddress, 'confirmed');
+    if (!info) throw new Error('ORAO VRF was not found on this cluster');
+    vrf = decodeNetworkState(info.data); vrfAt = Date.now();
+  }
+  return vrf;
+}
+const coinflips = !COINFLIP ? null : new CoinFlips({
+  file: path.join(DATA_DIR, 'flips.json'),
+  failedLog: path.join(DATA_DIR, 'failed-payouts.jsonl'),
+  house: house.publicKey.toBase58(), alert,
+  read: async (seeds) => {
+    const out = [];
+    for (let i = 0; i < seeds.length; i += 100) {
+      const infos = await c.getMultipleAccountsInfo(seeds.slice(i, i + 100).map((s) => requestAddress(Buffer.from(s, 'hex'))), 'confirmed');
+      for (const a of infos) { const r = a && decodeRequest(a.data); out.push(r && { client: r.client.toBase58(), randomness: r.randomness }); }
+    }
+    return out;
+  },
+  blockHeight: () => c.getBlockHeight('finalized'),
+  pay: async (f) => {
+    solFloor.spend(FEE_PER_SIG);
+    return payFromHouse(new PublicKey(f.player), f.payout, token, house, { createAccount: false, memo: `BitWager coin flip v1 ${f.refunded ? 'refund' : 'win'} for ${f.betSig}` });
+  },
+  onSettle: (f) => ledger.settleBet(f.stake, f.stake * FLIP_MULTIPLIER, f.payout),
+  onCancel: (f) => { ledger.cancelBet(f.stake, f.stake * FLIP_MULTIPLIER); ledger.refundFlip(); },
+});
+if (coinflips) {
+  // Reservations aren't saved, so flips still open from before a restart take theirs again.
+  for (const f of coinflips.open()) ledger.exposure += f.stake * FLIP_MULTIPLIER - f.stake;
+  setInterval(() => coinflips.tick().catch((e) => console.warn('[coinflip] check failed, will retry:', e.message)), 1500).unref();
+}
 
 /* ---------- app ---------- */
 const app = express();
@@ -184,7 +233,7 @@ async function buildForPlayer(instructions) {
   return { blockhash, lastValidBlockHeight, message: tx.serializeMessage(), b64: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64') };
 }
 /** Checks the signed transaction still does only what we built, co-signs it, sends it and waits. */
-async function cosignAndSend(p, b64) {
+async function cosignAndSend(p, b64, beforeSend = () => {}) {
   let tx;
   try { tx = Transaction.from(Buffer.from(String(b64), 'base64')); } catch { fail('Could not read the signed transaction.'); }
   const check = checkSigned(p.message, tx);
@@ -192,6 +241,7 @@ async function cosignAndSend(p, b64) {
   tx.partialSign(house);
   if (!tx.verifySignatures()) fail('Your wallet signature is missing or invalid.');
   solFloor.spend(p.cost + check.fee);
+  beforeSend(bs58.encode(tx.signature));
   // Preflight simulation stays on: a transaction that would fail is rejected before it
   // lands, so the house doesn't pay its fee.
   const sig = await c.sendRawTransaction(tx.serialize(), { skipPreflight: false, preflightCommitment: 'confirmed' })
@@ -211,6 +261,7 @@ app.get('/api/config', (_q, res) => res.json({
   name: token.name, symbol: token.symbol, mint: token.mint, decimals: token.decimals,
   house: house.publicKey.toBase58(), cluster: 'devnet', faucetAmount: FAUCET_AMOUNT, minBet: MIN_BET, maxBet: MAX_BET,
   slots: G.SYMBOLS, turnstileSiteKey: TURNSTILE_SITE_KEY || null,
+  coinflip: !!coinflips,
   sports: sportsbook ? { feeBps: SPORTS_FEE_BPS, maxBet: SPORTS_MAX_BET, maxPerGame: SPORTS_MAX_PER_GAME, demo: SPORTS_PROVIDER === 'demo' } : null,
 }));
 
@@ -224,7 +275,7 @@ app.get('/api/feed', wrap(async (req, res) => {
   const me = req.query.wallet ? wallet(req.query.wallet).toBase58() : null;
   res.json({
     nickname: me && nicknames.get(me),
-    bets: feed.list(sportsbook ? sportsbook.games.values() : []).map(({ id, wallet: w, ...b }) => ({
+    bets: feed.list(sportsbook ? sportsbook.games.values() : [], coinflips ? coinflips.flips.values() : []).map(({ id, wallet: w, ...b }) => ({
       ...b, nickname: nicknames.get(w), wallet: shortWallet(w), mine: w === me,
     })),
   });
@@ -300,27 +351,46 @@ app.post('/api/bet/prepare', wrap(async (req, res) => {
     stake = amount(Object.values(clean).reduce((a, b) => a + b, 0));
     params.bets = clean;
     maxPayout = G.rouletteMaxPayout(clean);
+  } else if (game === 'coinflip' && coinflips) {
+    stake = amount(req.body.amount); maxPayout = stake * FLIP_MULTIPLIER;
+    if (!SIDES.includes(req.body.side)) fail('Pick heads or tails.');
+    params.side = req.body.side;
   } else fail('Unknown game.');
 
   if (!betLimitIp.allow(req.ip) || !betLimitWallet.allow(player.toBase58())) fail('You are betting too fast. Wait a moment.', 429);
-  await guardSol(BET_COST);
+  let cost = BET_COST;
+  if (game === 'coinflip') {
+    params.vrf = await vrfState().catch((e) => { console.warn('[coinflip]', e.message); fail('The randomness service can\'t be reached right now. Try again in a minute.', 503); });
+    cost += params.vrf.requestFee + FLIP_RENT;
+  }
+  await guardSol(cost);
   if ((await tokenBalance(player, token)) < stake) fail(`Not enough ${token.symbol}. Use the faucet to get some.`);
   // The house must hold enough for this bet's best case on top of every bet in flight.
   if ((await casinoFloat()) < maxPayout + ledger.exposure) fail('The house cannot cover that bet right now.', 503);
   const capped = ledger.takeBet(stake, maxPayout);
   if (capped) { alert('a daily bet or payout limit was reached; betting is paused until tomorrow (UTC)'); fail(capped, 503); }
 
+  let flipTaken = false;
   try {
-    const built = await buildForPlayer([
+    const instructions = [
       createTransferCheckedInstruction(ata(player, token.mintKey), token.mintKey, houseAta, player, toUnits(stake, token.decimals), token.decimals, [], TOKEN_PROGRAM),
-    ]);
-    const id = remember({ kind: 'bet', player, game, stake, maxPayout, params, cost: BET_COST, ...built });
+    ];
+    if (game === 'coinflip') {
+      const why = ledger.takeFlip();
+      if (why) { alert('daily coin flip cap reached'); fail(why, 503); }
+      flipTaken = true;
+      params.seed = randomBytes(32);
+      instructions.push(memoInstruction(betMemo(params.side)), requestInstruction(house.publicKey, params.vrf.treasury, params.seed));
+    }
+    const built = await buildForPlayer(instructions);
+    const id = remember({ kind: 'bet', player, game, stake, maxPayout, params, cost, ...built });
     res.json({ id, stake, tx: built.b64 });
-  } catch (e) { ledger.cancelBet(stake, maxPayout); throw e; }
+  } catch (e) { ledger.cancelBet(stake, maxPayout); if (flipTaken) ledger.refundFlip(); throw e; }
 }));
 
 app.post('/api/bet/submit', wrap(async (req, res) => {
   const p = takePending(req.body.id, 'bet');
+  if (p.game === 'coinflip') return submitFlip(String(req.body.id), p, req.body.tx, res);
   let betSig;
   try { betSig = await cosignAndSend(p, req.body.tx); }
   catch (e) { ledger.cancelBet(p.stake, p.maxPayout); throw e; }
@@ -337,6 +407,35 @@ app.post('/api/bet/submit', wrap(async (req, res) => {
   feed.finish(String(req.body.id), result.payout);
   const payoutSignature = await settle(p.player, p.stake, p.maxPayout, result.payout);
   res.json({ ...result, stake: p.stake, betSignature: betSig, payoutSignature, balance: await tokenBalance(p.player, token) });
+}));
+
+/**
+ * Sends a coin flip. The flip is saved just before sending and from then on belongs to
+ * coinflips.tick(), which settles it, or releases it if the bet never landed. So an error
+ * after that point (a timeout, say) can't lose a stake that landed after all.
+ */
+const viewFlip = (f) => ({ ...coinflips.view(f), request: requestAddress(Buffer.from(f.seed, 'hex')).toBase58() });
+async function submitFlip(id, p, b64, res) {
+  let saved = false;
+  try {
+    await cosignAndSend(p, b64, (betSig) => {
+      coinflips.add({ id, player: p.player.toBase58(), side: p.params.side, stake: p.stake, seed: p.params.seed.toString('hex'), betSig, lastValidBlockHeight: p.lastValidBlockHeight });
+      saved = true;
+    });
+  } catch (e) {
+    if (!saved) { ledger.cancelBet(p.stake, p.maxPayout); ledger.refundFlip(); }
+    if (!saved || e instanceof UserError) throw e;
+    // No clear answer from the network: let the page follow the flip and see what became of it.
+    console.warn('[coinflip] unconfirmed, checking the chain:', e.message);
+  }
+  res.json(viewFlip(coinflips.flips.get(id)));
+}
+
+app.get('/api/coinflip/:id', wrap(async (req, res) => {
+  const f = coinflips?.flips.get(req.params.id);
+  if (!f) fail('That flip was not found.', 404);
+  const over = !['sending', 'waiting', 'paying'].includes(f.state);
+  res.json({ ...viewFlip(f), ...(over ? { balance: await tokenBalance(new PublicKey(f.player), token) } : {}) });
 }));
 
 app.post('/api/blackjack/action', wrap(async (req, res) => {
@@ -426,7 +525,7 @@ setInterval(() => {
   const now = Date.now();
   for (const [k, v] of pending) if (v.expires < now) {
     pending.delete(k);
-    if (v.kind === 'bet') ledger.cancelBet(v.stake, v.maxPayout);
+    if (v.kind === 'bet') { ledger.cancelBet(v.stake, v.maxPayout); if (v.game === 'coinflip') ledger.refundFlip(); }
     if (v.kind === 'sports') { sportsbook.release(k); ledger.cancelBet(v.stake, v.stake); }
   }
   for (const [k, v] of hands) if (v.expires < now) {

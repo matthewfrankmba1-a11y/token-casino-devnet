@@ -1,5 +1,6 @@
 // Browser side: connects a Solana wallet, asks the server to prepare each bet,
-// has the wallet sign it, and shows results. Game outcomes come from the server.
+// has the wallet sign it, and shows results. Game outcomes come from the server, except
+// coin flips, which are decided by ORAO's oracles on-chain.
 (() => {
   const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
   const CHIPS = [5, 10, 25, 100, 500];
@@ -99,7 +100,7 @@
 
   /* ---------- tabs and chips ---------- */
   function show() {
-    const tabs = cfg?.sports ? ['sports', 'slots', 'blackjack', 'roulette'] : ['slots', 'blackjack', 'roulette'];
+    const tabs = [...(cfg?.sports ? ['sports'] : []), 'slots', 'blackjack', 'roulette', ...(cfg?.coinflip ? ['coinflip'] : [])];
     const g = tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : tabs[0];
     $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.g === g));
     $$('.game').forEach((s) => (s.hidden = s.id !== 'g-' + g));
@@ -190,6 +191,46 @@
     $('#r-msg').textContent = `${r.number} ${r.number === 0 ? 'green' : REDS.includes(r.number) ? 'red' : 'black'}. ` + (r.payout ? `You collect ${fmt(r.payout)} ${cfg.symbol}.` : 'House takes it.');
     bets = {}; paintTable(); setBalance(r.balance); showTx('Roulette:', [r.betSignature, r.payoutSignature]);
   }, $('#r-msg')));
+
+  /* ---------- coin flip ---------- */
+  const NAME = { heads: 'Heads', tails: 'Tails' };
+  const coin = $('#c-coin');
+  let pick = 'heads';
+  const showCoin = (s) => { coin.dataset.side = s; coin.textContent = NAME[s]; };
+  $('#c-pick').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b || busy) return;
+    pick = b.dataset.side; showCoin(pick);
+    $$('#c-pick button').forEach((x) => x.setAttribute('aria-pressed', x === b));
+  });
+  /** Waits for the oracles. A failed check is retried: the bet is on-chain and settles without us. */
+  async function flipResult(f) {
+    for (let i = 0; i < 60 && ['sending', 'waiting', 'paying'].includes(f.state); i++) {
+      await new Promise((ok) => setTimeout(ok, 1500));
+      f = await api('/api/coinflip/' + encodeURIComponent(f.id)).catch(() => f);
+      if (f.state === 'paying') coin.classList.remove('spin');
+    }
+    return f;
+  }
+  $('#c-flip').addEventListener('click', () => guard(async () => {
+    const msg = $('#c-msg');
+    try {
+      let f = await placeBet({ game: 'coinflip', amount: chip, side: pick }, msg);
+      if (!f) return;
+      coin.classList.add('spin');
+      msg.textContent = 'Your bet is locked in. Waiting for the oracles…';
+      f = await flipResult(f);
+      if (f.result) showCoin(f.result);
+      const won = f.result === f.side;
+      if (f.state === 'cancelled') { msg.textContent = "Your bet didn't reach the network, so nothing was taken. Try again."; return; }
+      if (f.refunded) msg.textContent = `The oracles didn't answer, so your ${fmt(f.stake)} ${cfg.symbol} is refunded.`;
+      else if (!f.result) msg.textContent = 'The oracles are taking longer than usual. Your bet is safe: it pays out, or is refunded, on its own.';
+      else msg.textContent = `${NAME[f.result]}. ` + (won ? `You win ${fmt(f.payout)} ${cfg.symbol}!` : 'House takes it.');
+      if (f.state === 'failed') msg.textContent += ' The payout was delayed and has been logged for the operator.';
+      $('#c-proof').innerHTML = `Check this flip: <a href="${explorer(esc(f.betSignature))}" target="_blank" rel="noopener">your bet and pick</a> · <a href="https://explorer.solana.com/address/${esc(f.request)}?cluster=devnet" target="_blank" rel="noopener">the oracles' random number</a>`;
+      if (f.balance != null) setBalance(f.balance);
+      showTx('Coin flip:', [f.betSignature, f.payoutSignature]);
+    } finally { coin.classList.remove('spin'); }
+  }, $('#c-msg')));
 
   /* ---------- sports pools ---------- */
   // Everything shown here (team and league names) comes from a third-party feed, so it
@@ -337,6 +378,7 @@
       $('#sp-sub').textContent = `Players bet against players. Winners split the losing side, minus a ${cfg.sports.feeBps / 100}% fee.` + (cfg.sports.demo ? ' Demo games.' : '');
       loadSports();
     } else { $('[data-g=sports]').remove(); $('#g-sports').remove(); }
+    if (!cfg.coinflip) { $('[data-g=coinflip]').remove(); $('#g-coinflip').remove(); }
     paintChips(); paintTable(); show(); setBusy(false); loadFeed();
     const p = findProvider();
     if (p?.isConnected || p?.publicKey) connectWallet(); // already trusted: reconnect quietly

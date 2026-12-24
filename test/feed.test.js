@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Feed, sportsBets } from '../lib/feed.js';
+import { Feed, sportsBets, flipBets } from '../lib/feed.js';
 
 const file = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'feed-')), 'feed.json');
 
@@ -45,4 +45,17 @@ test('sports bets are live until settled, one entry per player', () => {
   assert.deepEqual(sportsBets([g]).map((b) => [b.payout, b.at, b.refunded]), [[34, 9, undefined], [0, 9, undefined]]);
   g.result = { kind: 'refund', at: 9 }; g.payouts = [{ wallet: 'w1', amount: 15 }, { wallet: 'w2', amount: 20 }];
   assert.ok(sportsBets([g]).every((b) => b.refunded && b.payout === b.stake));
+});
+
+test('coin flips are listed once their stake has landed, and live until settled', () => {
+  const flip = (id, state, more = {}) => ({ id, player: 'w', side: 'tails', stake: 10, at: 5, state, ...more });
+  const flips = [
+    flip('sent', 'sending'), flip('dead', 'cancelled'), flip('live', 'waiting'),
+    flip('won', 'paying', { payout: 20, settledAt: 8 }), flip('lost', 'done', { payout: 0, settledAt: 9 }),
+    flip('back', 'done', { payout: 10, settledAt: 7, refunded: true }), flip('late', 'failed', { payout: 20, settledAt: 6 }),
+  ];
+  const list = new Feed(file()).list([], new Map(flips.map((f) => [f.id, f])).values());
+  assert.deepEqual(list.map((b) => [b.id, b.payout]), [['live', null], ['lost', 0], ['won', 20], ['back', 10], ['late', 20]]);
+  assert.deepEqual(list.filter((b) => b.refunded).map((b) => b.id), ['back']);
+  assert.deepEqual(flipBets([flip('live', 'waiting')])[0], { id: 'live', wallet: 'w', game: 'coinflip', stake: 10, at: 5, payout: null, pick: 'Tails' });
 });
