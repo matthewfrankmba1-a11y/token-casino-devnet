@@ -81,6 +81,8 @@ Then connect, press **Get free tokens**, and play.
 | `DAILY_LOSS_LIMIT` | `100000`                    | Most tokens the house can lose net in a UTC day |
 | `MIN_HOUSE_SOL` | `0.5`                          | Faucet and betting pause before the hot wallet drops below this |
 | `BETS_PER_MIN`  | `20`                           | Bets per minute per IP and per wallet     |
+| `NICKNAMES_PER_DAY` | `5`                        | Nickname changes per day, per wallet and per IP |
+| `BLOCKED_NICKNAMES` | (unset)                    | Comma-separated nicknames to hide and refuse. Those players show as their short wallet address |
 | `TRUST_PROXY`   | (unset)                        | Set to `1` behind exactly one proxy, such as Render |
 | `ALERT_WEBHOOK_URL` | (unset)                    | Discord webhook for pause and payout-failure alerts |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | (unset) | Cloudflare Turnstile check on the faucet |
@@ -130,6 +132,18 @@ Free tokens need no signature: the house sends them to the connected address by 
 
 Blackjack hands are kept on the server between hit and stand. The dealer's hole
 card is never sent to the browser before the hand ends.
+
+## Recent bets and nicknames
+
+Recent bets shows every player's bets, refreshed every 5 seconds. Live bets come first: sports
+bets until the game settles, and blackjack hands still being played. Which side a player
+backed in a sports pool is public here.
+
+Players appear under a nickname if they set one, otherwise under a shortened wallet
+address. Setting one means signing a text message, which proves the wallet is theirs and
+can't move tokens. Names are 3 to 16 letters and numbers. Swear words, staff-sounding names
+and names that look like one already taken are refused (`lib/nicknames.js`). To take down a
+name that slips through, add it to `BLOCKED_NICKNAMES` and restart.
 
 ## Sports pools
 

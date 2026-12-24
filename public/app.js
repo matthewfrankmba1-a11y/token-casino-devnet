@@ -24,13 +24,6 @@
       : '';
   }
   function setBalance(b) { $('#bal').textContent = b == null ? '–' : fmt(b); }
-  function log(game, net) {
-    const d = new Date(), ul = $('#log');
-    if (ul.querySelector('li span') && ul.children.length === 1 && !ul.dataset.used) ul.innerHTML = '';
-    ul.dataset.used = 1;
-    ul.insertAdjacentHTML('afterbegin', `<li><span>${esc(game)} · ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}</span><b class="${net > 0 ? 'up' : net < 0 ? 'dn' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</b></li>`);
-    while (ul.children.length > 40) ul.lastChild.remove();
-  }
   function setBusy(b) {
     busy = b;
     // Deal stays locked while a blackjack hand is in progress.
@@ -54,7 +47,7 @@
     setBusy(true);
     try { await fn(); }
     catch (e) { msgEl.textContent = /reject|cancel|denied/i.test(e.message) ? 'Bet cancelled in your wallet.' : e.message; }
-    finally { setBusy(false); }
+    finally { setBusy(false); loadFeed(); }
   }
 
   /* ---------- wallet ---------- */
@@ -70,7 +63,7 @@
     $('#connect').textContent = 'Connected'; $('#connect').disabled = true; $('#faucet').hidden = false;
     $('#s-msg').textContent = 'Pull the lever.';
     setBusy(false);
-    refresh(); loadSports();
+    refresh(); loadSports(); loadFeed();
   }
   async function refresh() { if (me) setBalance((await api('/api/balance/' + me)).balance); }
   $('#connect').addEventListener('click', connectWallet);
@@ -99,7 +92,7 @@
       const turnstileToken = await humanCheck();
       toast('Sending your tokens…');
       const r = await api('/api/faucet', { wallet: me, turnstileToken });
-      setBalance(r.balance); log('Faucet', r.amount); toast(`${fmt(r.amount)} ${cfg.symbol} sent to your wallet`); showTx('Faucet:', [r.signature]);
+      setBalance(r.balance); toast(`${fmt(r.amount)} ${cfg.symbol} sent to your wallet`); showTx('Faucet:', [r.signature]);
     } catch (e) { toast(e.message); }
     finally { $('#faucet').disabled = false; }
   });
@@ -137,7 +130,7 @@
     clearInterval(iv); reels.forEach((el, i) => { el.classList.remove('spin'); el.innerHTML = svg(r.reels[i]); });
     const net = r.payout - r.stake;
     msg.textContent = r.payout > r.stake ? `Winner: ${fmt(r.payout)} ${cfg.symbol}!` : r.payout === r.stake ? 'Two cherries: bet returned.' : 'No luck. Try again.';
-    setBalance(r.balance); log('Slots', net); showTx('Slots:', [r.betSignature, r.payoutSignature]);
+    setBalance(r.balance); showTx('Slots:', [r.betSignature, r.payoutSignature]);
   }, $('#s-msg')));
 
   /* ---------- blackjack ---------- */
@@ -147,7 +140,7 @@
     $('#p-val').textContent = h.playerValue; $('#d-val').textContent = h.dealerValue;
     $('#b-msg').textContent = h.done ? h.msg + (h.payout > h.bet ? ` +${fmt(h.payout - h.bet)} ${cfg.symbol}` : '') : h.msg;
     $('#b-hit').disabled = $('#b-stand').disabled = h.done; $('#b-deal').disabled = !h.done;
-    if (h.done) { handId = null; setBalance(h.balance); log('Blackjack', h.payout - h.bet); }
+    if (h.done) { handId = null; setBalance(h.balance); }
     $('#b-deal').disabled = !h.done || busy;
   }
   $('#b-deal').addEventListener('click', () => guard(async () => {
@@ -159,7 +152,7 @@
     $('#b-' + action).addEventListener('click', async () => {
       if (!handId) return;
       $('#b-hit').disabled = $('#b-stand').disabled = true;
-      try { const h = await api('/api/blackjack/action', { id: handId, wallet: me, action }); paintHand(h); if (h.payoutSignature) showTx('Blackjack payout:', [null, h.payoutSignature]); }
+      try { const h = await api('/api/blackjack/action', { id: handId, wallet: me, action }); paintHand(h); loadFeed(); if (h.payoutSignature) showTx('Blackjack payout:', [null, h.payoutSignature]); }
       catch (e) { $('#b-msg').textContent = e.message; }
     });
   }
@@ -195,7 +188,7 @@
     ball.textContent = r.number; ball.className = 'ball ' + col(r.number);
     hist.unshift(r.number); hist.splice(12);
     $('#r-msg').textContent = `${r.number} ${r.number === 0 ? 'green' : REDS.includes(r.number) ? 'red' : 'black'}. ` + (r.payout ? `You collect ${fmt(r.payout)} ${cfg.symbol}.` : 'House takes it.');
-    bets = {}; paintTable(); setBalance(r.balance); log('Roulette', r.payout - r.stake); showTx('Roulette:', [r.betSignature, r.payoutSignature]);
+    bets = {}; paintTable(); setBalance(r.balance); showTx('Roulette:', [r.betSignature, r.payoutSignature]);
   }, $('#r-msg')));
 
   /* ---------- sports pools ---------- */
@@ -267,13 +260,68 @@
       const r = await placeBet({ game: g.id, side: b.dataset.side, amount }, msg, '/api/sports');
       if (r) {
         msg.textContent = `You put ${fmt(amount)} ${cfg.symbol} on ${sideLabel(g, b.dataset.side)}. Paid out automatically after the final whistle.`;
-        setBalance(r.balance); log('Sports · ' + sideLabel(g, b.dataset.side), -amount); showTx('Sports:', [r.signature]);
+        setBalance(r.balance); showTx('Sports:', [r.signature]);
         games = games.map((x) => (x.id === r.game.id ? r.game : x));
       }
     } catch (err) { msg.textContent = /reject|cancel|denied/i.test(err.message) ? 'Bet cancelled in your wallet.' : err.message; }
-    finally { sportsBusy = false; paintSports(); }
+    finally { sportsBusy = false; paintSports(); loadFeed(); }
   });
   setInterval(() => { if (cfg?.sports && !document.hidden && !$('#g-sports').hidden && !sportsBusy) loadSports(); }, 30_000);
+
+  /* ---------- recent bets ---------- */
+  // Everyone's bets. Nicknames and team names are other people's text, so they are escaped.
+  const GAME = { sports: 'Sports', slots: 'Slots', blackjack: 'Blackjack', roulette: 'Roulette', coinflip: 'Coin flip' };
+  const ago = (t) => {
+    const s = Math.max(0, (Date.now() - t) / 1000);
+    return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
+  };
+  const shortAddr = () => me.slice(0, 4) + '…' + me.slice(-4);
+  function betHtml(b) {
+    const live = b.payout === null, net = b.payout - b.stake;
+    const right = live ? `<b class="live">Live</b>`
+      : b.refunded ? '<b>Refunded</b>'
+      : `<b class="${net > 0 ? 'up' : net < 0 ? 'dn' : ''}">${net > 0 ? '+' : ''}${fmt(net)}</b>`;
+    return `<li class="${b.mine ? 'mine' : ''}"><span><span class="who" title="Wallet ${esc(b.wallet)}">${esc(b.nickname || b.wallet)}${b.mine ? ' (you)' : ''}</span>${esc(GAME[b.game] || b.game)}${b.pick ? ' · ' + esc(b.pick) : ''} · ${ago(b.at)}</span><span class="amt">${right}<small>bet ${fmt(b.stake)}</small></span></li>`;
+  }
+  let feedSeq = 0;
+  async function loadFeed() {
+    const seq = ++feedSeq, asked = me;
+    let f;
+    try { f = await api('/api/feed' + (me ? '?wallet=' + encodeURIComponent(me) : '')); } catch { return; } // keep the last list; the next poll retries
+    // A newer request, or a bet whose result is still being revealed, makes this one stale.
+    if (seq !== feedSeq || asked !== me || busy) return;
+    const live = f.bets.filter((b) => b.payout === null).length;
+    $('#live-count').textContent = live ? `${live} live` : '';
+    $('#log').innerHTML = f.bets.length ? f.bets.map(betHtml).join('') : '<li><span>No bets yet.</span></li>';
+    if (me) paintNick(f.nickname);
+  }
+  setInterval(() => { if (cfg && !document.hidden && !busy) loadFeed(); }, 5_000);
+  document.addEventListener('visibilitychange', () => { if (cfg && !document.hidden && !busy) loadFeed(); });
+
+  /* ---------- nickname ---------- */
+  function paintNick(name) {
+    $('#nick').hidden = false;
+    $('#nick-name').textContent = name || shortAddr();
+    $('#nick-edit').textContent = name ? 'Change' : 'Set nickname';
+    $('#addr').textContent = name || shortAddr();
+  }
+  function editNick(on) { $('#nick-form').hidden = !on; $('#nick-view').hidden = on; $('#nick-msg').textContent = ''; if (on) $('#nick-input').focus(); }
+  $('#nick-edit').addEventListener('click', () => editNick(true));
+  $('#nick-cancel').addEventListener('click', () => editNick(false));
+  $('#nick-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = $('#nick-msg'), save = $('#nick-form .go');
+    save.disabled = true;
+    try {
+      if (!provider.signMessage) throw new Error("This wallet can't sign messages, which is how we check the wallet is yours.");
+      const prep = await api('/api/nickname/prepare', { wallet: me, nickname: $('#nick-input').value });
+      msg.textContent = 'Check your wallet and approve the message. It is free and moves nothing.';
+      const signed = await provider.signMessage(new TextEncoder().encode(prep.message), 'utf8');
+      const r = await api('/api/nickname/submit', { id: prep.id, signature: bytesToB64(signed.signature || signed) });
+      editNick(false); paintNick(r.nickname); toast(`You're playing as ${r.nickname}`); loadFeed();
+    } catch (err) { msg.textContent = /reject|cancel|denied/i.test(err.message) ? 'Nickname not changed: cancelled in your wallet.' : err.message; }
+    finally { save.disabled = false; }
+  });
 
   /* ---------- boot ---------- */
   (async () => {
@@ -289,7 +337,7 @@
       $('#sp-sub').textContent = `Players bet against players. Winners split the losing side, minus a ${cfg.sports.feeBps / 100}% fee.` + (cfg.sports.demo ? ' Demo games.' : '');
       loadSports();
     } else { $('[data-g=sports]').remove(); $('#g-sports').remove(); }
-    paintChips(); paintTable(); show(); setBusy(false);
+    paintChips(); paintTable(); show(); setBusy(false); loadFeed();
     const p = findProvider();
     if (p?.isConnected || p?.publicKey) connectWallet(); // already trusted: reconnect quietly
   })();

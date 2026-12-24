@@ -37,6 +37,8 @@ services:
         value: "200"
       - key: SPORTS_MAX_BET
         value: "1000"
+      - key: BLOCKED_NICKNAMES   # optional: comma-separated nicknames to take down
+        sync: false
       - key: ALERT_WEBHOOK_URL   # optional: a Discord webhook for limit and low-balance alerts
         sync: false
       - key: TURNSTILE_SITE_KEY  # optional: Cloudflare Turnstile human check on the faucet

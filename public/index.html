@@ -142,6 +142,20 @@ main{flex:1;padding-block:24px 40px}
 .log li{display:flex;justify-content:space-between;gap:10px;padding:10px 22px;border-bottom:1px solid var(--line);font-size:14px}
 .log li:last-child{border-bottom:0}
 .log span{color:var(--mute)}
+.log{max-height:560px;overflow-y:auto}
+.log .who{display:block;color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.log .mine .who{color:var(--gold)}
+.log .amt{text-align:right;white-space:nowrap}
+.log .amt small{display:block;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.log .live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dn);margin-right:6px;vertical-align:1px}
+.nick{padding:14px 22px;border-bottom:1px solid var(--line);font-size:14px}
+.nick-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.nick-row b{overflow-wrap:anywhere}
+.nick button{min-height:36px;padding:6px 12px;font-size:13px}
+.nick input{flex:1;font:inherit;font-size:16px;color:var(--ink);background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:6px 12px;min-height:40px}
+.nick input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.nick form{display:grid;gap:8px}.nick form[hidden],.nick-row[hidden]{display:none}.nick form .ghost{justify-self:start}
+.nick .note{margin:8px 0 0}.nick .note:empty{display:none}
 .log b{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
 .up{color:var(--up)}.dn{color:var(--dn)}
 .side{display:grid;gap:20px}
@@ -158,7 +172,7 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--s3);border:1px solid var(--line);color:var(--ink);padding:10px 16px;border-radius:10px;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.4);opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.top .wrap{min-height:56px}.brand b{font-size:18px}.top .wrap{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}.brand{grid-column:1/3}.wallet{display:contents}.addr{display:none}#theme{grid-column:3;grid-row:1;justify-self:end;min-height:34px;padding:4px 10px;font-size:13px}.balance{grid-column:1;grid-row:2}#faucet{grid-column:2;grid-row:2;justify-self:end}#connect{grid-column:3;grid-row:2}#connect:disabled{display:none}#faucet:not([hidden]){grid-column:2/4;justify-self:end}#captcha{grid-column:1/-1}.wallet button,.balance{min-height:40px;padding-inline:12px;font-size:14px}.card{width:64px;height:90px}.card span{font-size:26px}.ph,.pb,.pf{padding-inline:16px}.log li{padding-inline:16px}.tabs{width:100%}.tabs button{flex:1;padding-inline:8px}.tx{margin-left:0;flex-basis:100%}}
+@media(max-width:600px){.top .wrap{min-height:56px}.brand b{font-size:18px}.top .wrap{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}.brand{grid-column:1/3}.wallet{display:contents}.addr{display:none}#theme{grid-column:3;grid-row:1;justify-self:end;min-height:34px;padding:4px 10px;font-size:13px}.balance{grid-column:1;grid-row:2}#faucet{grid-column:2;grid-row:2;justify-self:end}#connect{grid-column:3;grid-row:2}#connect:disabled{display:none}#faucet:not([hidden]){grid-column:2/4;justify-self:end}#captcha{grid-column:1/-1}.wallet button,.balance{min-height:40px;padding-inline:12px;font-size:14px}.card{width:64px;height:90px}.card span{font-size:26px}.ph,.pb,.pf{padding-inline:16px}.log li,.nick{padding-inline:16px}.tabs{width:100%}.tabs button{flex:1;padding-inline:8px}.tx{margin-left:0;flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){.toast,button{transition:none}}
 </style>
 </head>
@@ -232,13 +246,23 @@ footer a{color:var(--mute);text-decoration:none}footer a:hover{color:var(--ink)}
 
     <aside class="side">
       <div class="panel">
-        <div class="ph"><h2>Recent bets</h2></div>
-        <ul class="log" id="log"><li><span>No bets yet.</span></li></ul>
+        <div class="ph"><h2>Recent bets</h2><p id="live-count"></p></div>
+        <div class="nick" id="nick" hidden>
+          <div class="nick-row" id="nick-view"><span>Playing as <b id="nick-name"></b></span><button type="button" id="nick-edit">Set nickname</button></div>
+          <form id="nick-form" hidden>
+            <label class="label" for="nick-input">Nickname, shown to everyone</label>
+            <div class="nick-row"><input id="nick-input" minlength="3" maxlength="16" required autocomplete="off" autocapitalize="off" spellcheck="false"><button class="go">Save</button></div>
+            <button type="button" class="ghost" id="nick-cancel">Cancel</button>
+          </form>
+          <p class="note" id="nick-msg" aria-live="polite"></p>
+        </div>
+        <ul class="log" id="log"><li><span>Loading bets…</span></li></ul>
       </div>
       <div class="panel">
         <div class="ph"><h2>How it works</h2></div>
         <ol class="how">
           <li>Connect Phantom, Solflare or Backpack set to devnet.</li>
+          <li>Set a nickname if you like. Recent bets shows everyone's bets, by nickname or shortened wallet address.</li>
           <li>Claim free Bitties from the faucet once a day.</li>
           <li>Each bet is a devnet transaction you sign. Results are settled on-chain, and the house pays the fees.</li>
           <li>Sports pools: pick a side before kickoff. When the game ends, the winning side shares the losing side's stakes in proportion to what each put in, minus a small fee. Cancelled games and one-sided pools are refunded in full.</li>
